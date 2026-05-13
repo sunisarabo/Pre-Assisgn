@@ -25,20 +25,21 @@
 // CONFIG — edit these IDs once after setup
 // ───────────────────────────────────────────────────────────────────────
 var CFG = {
+  // Pax Manpower = Staff master (same file). Has tabs: Total, Users, BotConfig, Logs, Roster
   STAFF_FILE_ID:      '1oqKI1lbXDow6JCHCOqRIhT7o7dI9U9zfpyV8CJGOUJ8',
+  MASTER_FILE_ID:     '1oqKI1lbXDow6JCHCOqRIhT7o7dI9U9zfpyV8CJGOUJ8',
   FLIGHT_FILE_ID:     '1Y3ft-vkHQ5Rm2LVmq1Zz_2j8n5T8wLgCJtdBKhqfBAA',
   ASSIGNMENT_FILE_ID: '1UDfFDWDihh71c_mNuZ96xAeGGZqKbL-ITFHx8eh7PMA',
-  MASTER_FILE_ID:     '',   // Pax Manpower (for Users + Logs). Empty = no auth gate, log to Assignment file.
 
-  STAFF_TAB:        '',         // empty = first tab
-  FLIGHT_TAB:       '',         // empty = first tab
+  STAFF_TAB:        'Total',    // staff master tab inside Pax Manpower file
+  FLIGHT_TAB:       '',         // empty = first tab of Flight file
   USERS_TAB:        'Users',
   LOGS_TAB:         'Logs',
-  DATE_TAB_FORMAT:  'ddMMM',    // e.g. 13MAY  — must match File B's date-tab convention
+  DATE_TAB_FORMAT:  'ddMMM',    // e.g. 13MAY  — matches BotConfig in Pax Manpower
 
   ASSIGNMENT_HEADERS: ['Date','Team','Flight','FI','Role','Slot','EmpID','EmpName','At','By'],
 
-  // Roles eligible to assign (everyone else is read-only). Empty = open to whole domain.
+  // Roles eligible to assign (everyone else is read-only). Empty = open to whole Users tab.
   ALLOWED_WRITERS:  []          // e.g. ['hansa.sr@aotga.com', 'sup-team@aotga.com']
 };
 

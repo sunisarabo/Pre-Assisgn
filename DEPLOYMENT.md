@@ -2,14 +2,13 @@
 
 ## 1. Files / Sheets ที่ต้องเตรียม
 
-| ไฟล์ | ID | บทบาท | ต้องแก้ในตอน setup? |
-|------|-----|-------|--------------------|
-| **Staff** | `1oqKI1lbXDow6JCHCOqRIhT7o7dI9U9zfpyV8CJGOUJ8` | ฐานพนักงาน (master) | ไม่ — ใช้ของเดิม |
-| **Flights** | `1Y3ft-vkHQ5Rm2LVmq1Zz_2j8n5T8wLgCJtdBKhqfBAA` | flight schedule | ไม่ — ใช้ของเดิม |
-| **Assignment** | `1UDfFDWDihh71c_mNuZ96xAeGGZqKbL-ITFHx8eh7PMA` | เก็บผล assignment (1 tab/วัน) | script จะ auto-create tab ใหม่ |
-| **Pax Manpower (Master)** | (ID ไฟล์ Pax Manpower) | Users tab + Logs tab | ใส่ใน `CFG.MASTER_FILE_ID` ถ้าจะใช้ auth gate |
+| ไฟล์ | ID | บทบาท | Tab ที่ใช้ |
+|------|-----|-------|----------|
+| **Pax Manpower (Staff + Master)** | `1oqKI1lbXDow6JCHCOqRIhT7o7dI9U9zfpyV8CJGOUJ8` | staff (Total) + auth (Users) + audit (Logs) | `Total`, `Users`, `Logs` |
+| **Flights** | `1Y3ft-vkHQ5Rm2LVmq1Zz_2j8n5T8wLgCJtdBKhqfBAA` | flight schedule | tab แรก |
+| **Assignment (SmartShift)** | `1UDfFDWDihh71c_mNuZ96xAeGGZqKbL-ITFHx8eh7PMA` | เก็บผล (1 tab/วัน รูปแบบ `ddMMM`) | auto-create |
 
-> **หมายเหตุ:** Apps Script bridge นี้ "เป็นโปรเจกต์ standalone" — ไม่ผูกกับชีตใดชีตหนึ่ง
+> **หมายเหตุ:** Apps Script bridge นี้เป็นโปรเจกต์ standalone — ไม่ผูกกับชีตใดชีตหนึ่ง อ้างทุก ID ผ่าน `CFG`
 
 ---
 
@@ -23,14 +22,15 @@
 5. Save (Cmd+S / Ctrl+S)
 
 ### 2.2 ตั้งค่า CFG
-ในโค้ดส่วน `CFG = {...}` ตรวจสอบให้ตรง:
+ในโค้ดส่วน `CFG = {...}` ค่า default ตั้งไว้ครบแล้ว (Pax Manpower = Staff master ไฟล์เดียวกัน):
 ```js
-STAFF_FILE_ID:      '1oqKI1...8'  // ของคุณ
-FLIGHT_FILE_ID:     '1Y3ft-...A'
-ASSIGNMENT_FILE_ID: '1UDfFDW...A'
-MASTER_FILE_ID:     '<paste Pax Manpower file ID ที่นี่>'
+STAFF_FILE_ID:      '1oqKI1lbXDow6JCHCOqRIhT7o7dI9U9zfpyV8CJGOUJ8'
+MASTER_FILE_ID:     '1oqKI1lbXDow6JCHCOqRIhT7o7dI9U9zfpyV8CJGOUJ8'  // same file
+FLIGHT_FILE_ID:     '1Y3ft-vkHQ5Rm2LVmq1Zz_2j8n5T8wLgCJtdBKhqfBAA'
+ASSIGNMENT_FILE_ID: '1UDfFDWDihh71c_mNuZ96xAeGGZqKbL-ITFHx8eh7PMA'
+STAFF_TAB:          'Total'   // tab ของ staff ภายใน Pax Manpower
 ```
-**ถ้าไม่ต้องการ auth gate** ตั้ง `MASTER_FILE_ID: ''` ว่าง → user ในโดเมน aotga.com ทุกคน write ได้
+**ถ้าไม่ต้องการ auth gate** ตั้ง `ALLOWED_WRITERS: ['*']` หรือลบ Users tab ออก → user ในโดเมน aotga.com ทุกคน write ได้
 
 ### 2.3 Authorize permissions
 1. คลิกเมนู **▶ Run** ที่ฟังก์ชัน `TEST_me`
