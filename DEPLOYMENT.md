@@ -1,0 +1,142 @@
+# PSA-HKT Assignment Bridge — Deployment Guide
+
+## 1. Files / Sheets ที่ต้องเตรียม
+
+| ไฟล์ | ID | บทบาท | ต้องแก้ในตอน setup? |
+|------|-----|-------|--------------------|
+| **Staff** | `1oqKI1lbXDow6JCHCOqRIhT7o7dI9U9zfpyV8CJGOUJ8` | ฐานพนักงาน (master) | ไม่ — ใช้ของเดิม |
+| **Flights** | `1Y3ft-vkHQ5Rm2LVmq1Zz_2j8n5T8wLgCJtdBKhqfBAA` | flight schedule | ไม่ — ใช้ของเดิม |
+| **Assignment** | `1UDfFDWDihh71c_mNuZ96xAeGGZqKbL-ITFHx8eh7PMA` | เก็บผล assignment (1 tab/วัน) | script จะ auto-create tab ใหม่ |
+| **Pax Manpower (Master)** | (ID ไฟล์ Pax Manpower) | Users tab + Logs tab | ใส่ใน `CFG.MASTER_FILE_ID` ถ้าจะใช้ auth gate |
+
+> **หมายเหตุ:** Apps Script bridge นี้ "เป็นโปรเจกต์ standalone" — ไม่ผูกกับชีตใดชีตหนึ่ง
+
+---
+
+## 2. ขั้นตอน Deploy (~ 10 นาที)
+
+### 2.1 สร้าง Apps Script project
+1. `drive.google.com` → คลิก **New** → **More** → **Google Apps Script**
+2. ตั้งชื่อ: `PSA-HKT-Assignment-Bridge`
+3. ลบโค้ดเริ่มต้นใน `Code.gs` ทั้งหมด
+4. **paste** เนื้อหาจากไฟล์ `apps-script-bridge.gs` ทั้งไฟล์
+5. Save (Cmd+S / Ctrl+S)
+
+### 2.2 ตั้งค่า CFG
+ในโค้ดส่วน `CFG = {...}` ตรวจสอบให้ตรง:
+```js
+STAFF_FILE_ID:      '1oqKI1...8'  // ของคุณ
+FLIGHT_FILE_ID:     '1Y3ft-...A'
+ASSIGNMENT_FILE_ID: '1UDfFDW...A'
+MASTER_FILE_ID:     '<paste Pax Manpower file ID ที่นี่>'
+```
+**ถ้าไม่ต้องการ auth gate** ตั้ง `MASTER_FILE_ID: ''` ว่าง → user ในโดเมน aotga.com ทุกคน write ได้
+
+### 2.3 Authorize permissions
+1. คลิกเมนู **▶ Run** ที่ฟังก์ชัน `TEST_me`
+2. กด **Review permissions** → เลือกบัญชี → **Advanced** → **Go to PSA-HKT-Assignment-Bridge (unsafe)** → **Allow**
+3. ดู Logger (View → Executions → Logs) → ควรเห็น email ของคุณ + `authorized=true`
+
+### 2.4 Test reads
+รัน function เหล่านี้ทีละตัว ดู log ใน Executions:
+- `TEST_pullStaff` → ควรเห็น array ของพนักงาน 5 คน (i, n, ln, p, t)
+- `TEST_pullFlights` → ควรเห็น flight วันนี้ (ถ้าไม่มี data วันนี้ ใน Sheet จะได้ `[]`)
+- `TEST_pullAssignments` → จะ auto-create tab ของวันนี้ (เช่น `13MAY`) แล้วคืน `{}`
+
+ถ้า error เรื่อง column → ดู `_colMap` ในโค้ด แล้วเพิ่ม alias ของคอลัมน์จริงในชีต
+
+### 2.5 Test write (ทำหลัง read ผ่านแล้ว)
+- `TEST_writeOne` → ควร insert 1 row ใน tab วันที่กำหนด
+- ตรวจใน Sheet ไฟล์ Assignment → tab `13MAY` ควรมี row ใหม่
+
+### 2.5b Test auto-assigner
+- `TEST_autoAssign` → solver จะ run สำหรับทีม EK วันนี้ (ปรับใน function ได้)
+- `TEST_autoAssignAll` → solver run ทุกทีม
+- ดู log: `assigned=NN violations=X flights=YY`
+- ถ้า `violations` ไม่ว่าง = พบ flight/role ที่ pool หา candidate ไม่ได้
+
+### 2.6 Deploy เป็น Web App
+1. คลิก **Deploy** (มุมขวาบน) → **New deployment**
+2. ⚙ icon → **Web app**
+3. ตั้งค่า:
+   - **Description:** PSA-HKT Assignment Bridge v1
+   - **Execute as:** **User accessing the web app** ⚠ สำคัญ — ไม่ใช่ "Me"
+   - **Who has access:** **Anyone within aotga.com**
+4. คลิก **Deploy**
+5. **Copy Web app URL** (เช่น `https://script.google.com/a/macros/aotga.com/s/AKfyc.../exec`)
+
+### 2.7 ทดสอบ URL จาก browser
+เปิด URL นี้ใน browser (login บัญชี @aotga.com ก่อน):
+```
+<WEB_APP_URL>?action=ping
+```
+ควรเห็น JSON: `{"ok":true,"you":"your.name@aotga.com","now":"..."}`
+
+ถ้าได้ → bridge พร้อมใช้
+
+---
+
+## 3. การ Update โค้ด
+
+ทุกครั้งที่แก้โค้ดใน Apps Script:
+1. Save
+2. **Deploy → Manage deployments** → ดินสอ ✏️ (edit icon ของ deployment ที่ใช้อยู่)
+3. **Version:** New version → **Deploy**
+4. **URL เดิมจะใช้ได้ต่อ** (ไม่ต้อง copy URL ใหม่)
+
+⚠ ถ้ากด "New deployment" จะได้ URL ใหม่ → ต้อง update ใน HTML ทั้ง 5+ เครื่อง
+
+---
+
+## 4. Auth model ที่ใช้
+
+```
+HTML (browser)
+   │ fetch() with credentials
+   ▼
+Web App URL (Execute as: User accessing)
+   │ Google validates user's @aotga.com session
+   ▼
+Session.getActiveUser().getEmail()  →  ได้ email จริง
+   │
+   ▼
+isAuthorized(email)
+   ├── ALLOWED_WRITERS ถ้าตั้งไว้
+   ├── Users tab ใน Master File (Pax Manpower)
+   └── ถ้าไม่ตั้งทั้ง 2 → ผ่านทุกคนในโดเมน
+```
+
+**SNR ใช้เมล์ทีม** → ทำงานได้เพราะเมล์ทีมก็คือบัญชี Workspace
+**PSA ไม่มีเมล์** → เปิด HTML ไม่ได้ — แต่ PSA ไม่ต้อง assign อยู่แล้ว (เป็นผู้ถูก assign)
+
+---
+
+## 5. Multi-user safety
+
+- `LockService.getDocumentLock()` รอ 8 วินาที ถ้ามีคนอื่น write อยู่
+- Lock ใช้ **per script** = serializing ทุก write request ระดับ script
+- ถ้า 5 คนกด assign พร้อมกัน → คนที่ 5 รอ ~ 2-3 วินาที (ปกติ)
+- ทุก write ลง `Logs` tab → ดู audit ได้
+
+---
+
+## 6. ต่อจากนี้
+
+หลังจาก Apps Script พร้อม:
+1. ✅ Bridge พร้อม (read/write/auth/lock/audit)
+2. ✅ Server-side solver พร้อม (`autoAssignDay` ใช้ SLA 60+ airlines)
+3. ⏭ Patch HTML — แทนที่ `state.assignments` localStorage ด้วย API calls
+4. ⏭ เพิ่ม poll ทุก 10 วินาที (auto-refresh state.assignments)
+
+---
+
+## 7. Troubleshooting
+
+| ปัญหา | สาเหตุ | แก้ |
+|------|--------|-----|
+| `unauthorized: ...` | email ไม่อยู่ใน Users tab | เพิ่มใน Users tab ของ Pax Manpower |
+| `Staff tab not found` | ชื่อ tab ผิด | ใส่ใน `CFG.STAFF_TAB` หรือ empty = first tab |
+| `รหัสพนักงาน` มี `.0` ต่อท้าย | Sheet เก็บเป็น number | script handle ให้แล้ว (`.replace(/\.0$/,'')`) |
+| Flight ไม่มา | column header ไม่ตรง | ดู `_colMap(headers, {...})` ใน `pullFlights` เพิ่ม alias |
+| `team: null` | airline ไม่อยู่ใน `AIRLINE_TO_TEAM` | เพิ่มใน mapping ตอนต้นไฟล์ |
+| Lock timeout | มีคน write นาน | เพิ่ม `tryLock(15000)` ถ้าเกิดบ่อย |
