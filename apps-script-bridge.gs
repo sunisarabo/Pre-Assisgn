@@ -399,8 +399,20 @@ function importRosterFromDrive(body) {
   var teamById = {};
   staff.forEach(function(s){ teamById[String(s.i)] = s.t; });
 
+  // Accept "d/m/yyyy" (Thai format, may carry a holiday name), ISO
+  // "yyyy-mm-dd", or a real Date value (getDisplayValues usually yields a
+  // string, but be defensive).
   function isoFromDMY(v){
-    var m = String(v).match(/(\d{1,2})\s*\/\s*(\d{1,2})\s*\/\s*(\d{4})/);
+    if (v instanceof Date && !isNaN(v)){
+      return v.getFullYear()+'-'+(v.getMonth()<9?'0':'')+(v.getMonth()+1)+'-'+(v.getDate()<10?'0':'')+v.getDate();
+    }
+    var s = String(v);
+    var iso = s.match(/(\d{4})-(\d{2})-(\d{2})/);
+    if (iso){
+      var mo2=+iso[2], d2=+iso[3];
+      if (mo2>=1&&mo2<=12&&d2>=1&&d2<=31) return iso[1]+'-'+iso[2]+'-'+iso[3];
+    }
+    var m = s.match(/(\d{1,2})\s*\/\s*(\d{1,2})\s*\/\s*(\d{4})/);
     if (!m) return null;
     var d=+m[1], mo=+m[2], y=+m[3];
     if (mo<1||mo>12||d<1||d>31) return null;
@@ -419,14 +431,17 @@ function importRosterFromDrive(body) {
 
   sheets.forEach(function(sh){
     try {
-      var vals = sh.getDataRange().getValues();
+      // Display values: dates come as the shown text ("1/5/2026"), not a
+      // Date object/serial, so the d/m/yyyy detector matches every day
+      // column (getValues() returned Dates → only ~5 text cells matched).
+      var vals = sh.getDataRange().getDisplayValues();
       if (!vals || vals.length < 2) return;
       var nCols = 0;
       vals.forEach(function(r){ if (r.length>nCols) nCols=r.length; });
 
       // 1. date-header row + column→ISO map (pick the row with the most dates)
       var bestRow = -1, bestMap = null, bestCount = 0;
-      for (var r=0; r<Math.min(vals.length, 12); r++){
+      for (var r=0; r<Math.min(vals.length, 20); r++){
         var map = {}, cnt = 0;
         for (var c=0; c<vals[r].length; c++){
           var iso = isoFromDMY(vals[r][c]);
