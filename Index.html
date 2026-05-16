@@ -983,7 +983,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'gantt-fix-autosync-v5-2026-05-16';
+var BUILD = 'auto-skill-ot-v6-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} }
@@ -1213,21 +1213,42 @@ function solveDay(team, date) {
     if (sw.s<=brief && sw.e>=end) return true;
     return (Math.min(sw.e,end) - Math.max(sw.s,brief)) >= 60;
   }
+  // Weekly-OT lookup (memoized) — used to balance load so the engine
+  // prefers staff with the LEAST OT this month (keeps people ≤36h/wk).
+  var _otCache = {};
+  function otOf(s){
+    if (_otCache[s.i] == null){
+      try { _otCache[s.i] = staffOTSummary(s.i, s.t, date).maxOT || 0; }
+      catch(e){ _otCache[s.i] = 0; }
+    }
+    return _otCache[s.i];
+  }
+  // Rank candidates: DCS/skill match for the airline → least weekly OT
+  // (balance) → name. So the right-DCS, lowest-OT person is picked first.
+  function rankCands(arr, airline){
+    return arr.slice().sort(function(a,b){
+      var sa = skillScore(a, airline), sb = skillScore(b, airline);
+      if (sa !== sb) return sb - sa;
+      var oa = otOf(a), ob = otOf(b);
+      if (oa !== ob) return oa - ob;
+      return a.n < b.n ? -1 : a.n > b.n ? 1 : 0;
+    });
+  }
   // Find a candidate for a role-code at a team — respect position eligibility,
-  // shift coverage, and no double-booking across overlapping flights.
-  function find(roleCode, t, brief, end, used) {
+  // shift coverage, no double-booking; rank by DCS skill + OT balance.
+  function find(roleCode, t, brief, end, used, airline) {
     var posOrder = rolePosOrder(roleCode);
     // Try home team first, in priority position order
     for (var i=0;i<posOrder.length;i++){
       var p = posOrder[i];
       var home = pool.filter(function(s){return s.t===t && s.p===p && !used[s.i] && !isBusy(s.i,brief,end) && shiftOK(s,brief,end);});
-      if (home.length) return home[0];
+      if (home.length) return rankCands(home, airline)[0];
     }
     // Cross-team fallback (still respect eligibility + shift)
     for (var j=0;j<posOrder.length;j++){
       var p2 = posOrder[j];
       var x = pool.filter(function(s){return s.t!==t && s.p===p2 && !used[s.i] && !isBusy(s.i,brief,end) && shiftOK(s,brief,end);});
-      if (x.length) return Object.assign({}, x[0], {fromOther:true});
+      if (x.length) return Object.assign({}, rankCands(x, airline)[0], {fromOther:true});
     }
     return null;
   }
@@ -1250,7 +1271,7 @@ function solveDay(team, date) {
         var have = (existing[k]||[]).filter(function(x){return x;}).length;
         var need = r[1]-have;
         for (var i=0;i<need;i++){
-          var c = find(code, f.team, tl.brief, tl.post, used);
+          var c = find(code, f.team, tl.brief, tl.post, used, f.airline);
           if (c){ asn.push({key:key, role:k, sid:c.i}); used[c.i]=true; lock(c.i,tl.brief,tl.post); }
           else { viol.push({flight:f, role:k}); break; }
         }
