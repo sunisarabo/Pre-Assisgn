@@ -19,7 +19,13 @@
 2. ตั้งชื่อ: `PSA-HKT-Assignment-Bridge`
 3. ลบโค้ดเริ่มต้นใน `Code.gs` ทั้งหมด
 4. **paste** เนื้อหาจากไฟล์ `apps-script-bridge.gs` ทั้งไฟล์
-5. Save (Cmd+S / Ctrl+S)
+5. เพิ่มไฟล์ HTML: **+** ข้าง Files → **HTML** → ตั้งชื่อ **`Index`** (ตัวพิมพ์ใหญ่ I, ไม่ต้องใส่ `.html`)
+6. ลบเนื้อหา default ใน `Index.html` → **paste** เนื้อหาจากไฟล์ `Index.html` ทั้งไฟล์
+7. Save (Cmd+S / Ctrl+S)
+
+> หน้าเว็บถูกเสิร์ฟ **จากตัว Apps Script เอง** ผู้ใช้จึงรันแบบ same-origin และ
+> `google.script.run` ส่ง identity ของผู้ใช้ไปถึง server จริง (per-user write
+> gate ทำงาน) — ไม่มี cross-origin fetch ที่ทำ identity หลุดอีกต่อไป
 
 ### 2.2 ตั้งค่า CFG
 ในโค้ดส่วน `CFG = {...}` ค่า default ตั้งไว้ครบแล้ว (Pax Manpower = Staff master ไฟล์เดียวกัน):
@@ -66,13 +72,15 @@ STAFF_TAB:          'Total'   // tab ของ staff ภายใน Pax Manpowe
 5. **Copy Web app URL** (เช่น `https://script.google.com/a/macros/aotga.com/s/AKfyc.../exec`)
 
 ### 2.7 ทดสอบ URL จาก browser
-เปิด URL นี้ใน browser (login บัญชี @aotga.com ก่อน):
-```
-<WEB_APP_URL>?action=ping
-```
-ควรเห็น JSON: `{"ok":true,"you":"your.name@aotga.com","now":"..."}`
+1. **เปิดแอป:** เปิด `<WEB_APP_URL>` ตรง ๆ (ไม่มี `?action=`) — login @aotga.com ก่อน
+   → ควรเห็นหน้า Dashboard และ pill มุมขวาล่างเป็น **🟢 live · can edit** ภายใน ~1 วิ
+2. **เช็ค identity (ถ้า pill ยัง read-only):** เปิด `<WEB_APP_URL>?action=whoami`
+   → ดูฟิลด์ `reason` จะบอกว่าทำไม `canWrite` true/false (เช่น email ไม่อยู่ใน Users tab)
+3. **ping:** `<WEB_APP_URL>?action=ping` → `{"ok":true,"you":"your.name@aotga.com",...}`
 
-ถ้าได้ → bridge พร้อมใช้
+⚠ **อย่าเปิดไฟล์ `Index.html` ตรง ๆ จากเครื่อง** (double-click / file://) — แบบนั้น
+`google.script.run` ไม่มี → แอปจะรัน local-only (pill 🔴 offline) ต้องเปิดผ่าน
+Web App URL เท่านั้น แล้ว bookmark URL นั้นแจกให้ทีม
 
 ---
 
@@ -91,11 +99,13 @@ STAFF_TAB:          'Total'   // tab ของ staff ภายใน Pax Manpowe
 ## 4. Auth model ที่ใช้
 
 ```
-HTML (browser)
-   │ fetch() with credentials
-   ▼
-Web App URL (Execute as: User accessing)
+Browser เปิด Web App URL
    │ Google validates user's @aotga.com session
+   ▼
+doGet() → HtmlService เสิร์ฟ Index.html (same-origin)
+   │
+   ▼ หน้าเว็บเรียก google.script.run.bootstrapData()/writeAssignment()/...
+   │  (รันใน session ของผู้ใช้ — ไม่มี cross-origin fetch)
    ▼
 Session.getActiveUser().getEmail()  →  ได้ email จริง
    │
@@ -125,8 +135,8 @@ isAuthorized(email)
 หลังจาก Apps Script พร้อม:
 1. ✅ Bridge พร้อม (read/write/auth/lock/audit)
 2. ✅ Server-side solver พร้อม (`autoAssignDay` ใช้ SLA 60+ airlines)
-3. ⏭ Patch HTML — แทนที่ `state.assignments` localStorage ด้วย API calls
-4. ⏭ เพิ่ม poll ทุก 10 วินาที (auto-refresh state.assignments)
+3. ✅ HTML เสิร์ฟผ่าน Apps Script + write-through ผ่าน `google.script.run`
+4. ✅ poll ทุก 10 วินาที (auto-refresh state.assignments)
 
 ---
 
@@ -134,6 +144,9 @@ isAuthorized(email)
 
 | ปัญหา | สาเหตุ | แก้ |
 |------|--------|-----|
+| pill 🔴 offline / `not served by Apps Script` | เปิดไฟล์ตรง ๆ (file://) | เปิดผ่าน Web App URL เท่านั้น |
+| pill 🔵 read-only | email ไม่อยู่ใน Users tab | เปิด `?action=whoami` ดู `reason` → เพิ่ม email ใน Users tab |
+| หน้าเว็บว่าง / `Index ... not found` | ไม่ได้สร้างไฟล์ HTML ชื่อ `Index` | เพิ่มไฟล์ HTML ชื่อ `Index` (ข้อ 2.1) แล้ว redeploy |
 | `unauthorized: ...` | email ไม่อยู่ใน Users tab | เพิ่มใน Users tab ของ Pax Manpower |
 | `Staff tab not found` | ชื่อ tab ผิด | ใส่ใน `CFG.STAFF_TAB` หรือ empty = first tab |
 | `รหัสพนักงาน` มี `.0` ต่อท้าย | Sheet เก็บเป็น number | script handle ให้แล้ว (`.replace(/\.0$/,'')`) |

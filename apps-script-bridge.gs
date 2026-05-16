@@ -188,9 +188,18 @@ function normalizePosition(rawPos) {
 // ───────────────────────────────────────────────────────────────────────
 // Entry points
 // ───────────────────────────────────────────────────────────────────────
+// Page load (no ?action=) serves the app itself via HtmlService, so the
+// browser runs it same-origin and google.script.run carries the user's
+// identity. ?action=... still returns JSON (ping / whoami / diagnostics).
 function doGet(e) {
-  var action = (e && e.parameter && e.parameter.action) || 'bootstrap';
+  var action = (e && e.parameter && e.parameter.action) || '';
   var date   = (e && e.parameter && e.parameter.date)   || _todayISO();
+  if (!action) {
+    return HtmlService.createHtmlOutputFromFile('Index')
+      .setTitle('PSA-HKT Live')
+      .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+  }
   try {
     switch (action) {
       case 'ping':        return _json({ok:true, you:_me(), now:new Date().toISOString()});
@@ -241,6 +250,51 @@ function doPost(e) {
   } finally {
     try { lock.releaseLock(); } catch(e){}
   }
+}
+
+// ───────────────────────────────────────────────────────────────────────
+// google.script.run API — called from the served page (same session, so
+// _me() resolves and the per-user write gate works). Return plain objects.
+// ───────────────────────────────────────────────────────────────────────
+function bootstrapData(date) {
+  date = date || _todayISO();
+  return {
+    me:          _me(),
+    canWrite:    isAuthorized(_me()),
+    auth:        _authDiag(),
+    staff:       pullStaff(),
+    flights:     pullFlights(date),
+    assignments: pullAssignments(date),
+    teamConfig:  Object.keys(AIRLINE_TO_TEAM).reduce(function(o,k){o[k]=AIRLINE_TO_TEAM[k];return o;},{})
+  };
+}
+
+function pollAssignments(date) {
+  return { assignments: pullAssignments(date || _todayISO()) };
+}
+
+function writeAssignment(body) {
+  var actor = _me();
+  if (!isAuthorized(actor)) throw new Error('unauthorized: ' + actor + ' (not in Users tab or ALLOWED_WRITERS)');
+  var lock = LockService.getDocumentLock();
+  if (!lock.tryLock(8000)) throw new Error('busy — another write in progress, retry');
+  try {
+    var r = upsertAssignment(body, actor);
+    _log(actor, 'upsertAssignment', JSON.stringify(body).slice(0,400));
+    return Object.assign({ok:true, by:actor}, r);
+  } finally { try { lock.releaseLock(); } catch(e){} }
+}
+
+function removeAssignment(body) {
+  var actor = _me();
+  if (!isAuthorized(actor)) throw new Error('unauthorized: ' + actor + ' (not in Users tab or ALLOWED_WRITERS)');
+  var lock = LockService.getDocumentLock();
+  if (!lock.tryLock(8000)) throw new Error('busy — another write in progress, retry');
+  try {
+    var r = deleteAssignment(body, actor);
+    _log(actor, 'deleteAssignment', JSON.stringify(body).slice(0,400));
+    return Object.assign({ok:true, by:actor}, r);
+  } finally { try { lock.releaseLock(); } catch(e){} }
 }
 
 // ───────────────────────────────────────────────────────────────────────
