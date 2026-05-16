@@ -194,12 +194,14 @@ function doGet(e) {
   try {
     switch (action) {
       case 'ping':        return _json({ok:true, you:_me(), now:new Date().toISOString()});
+      case 'whoami':      return _json(_authDiag());
       case 'staff':       return _json({staff: pullStaff()});
       case 'flights':     return _json({flights: pullFlights(date)});
       case 'assignments': return _json({assignments: pullAssignments(date)});
       case 'bootstrap':   return _json({
         me:          _me(),
         canWrite:    isAuthorized(_me()),
+        auth:        _authDiag(),
         staff:       pullStaff(),
         flights:     pullFlights(date),
         assignments: pullAssignments(date),
@@ -656,6 +658,76 @@ function isAuthorized(email) {
     }
     return false;
   } catch(e){ return true; }
+}
+
+// Step-by-step explanation of WHY canWrite is true/false.
+// Read-only & safe to expose — helps diagnose deployment / Users-tab issues.
+function _authDiag() {
+  var active = '', effective = '';
+  try { active    = Session.getActiveUser().getEmail() || ''; } catch(e){}
+  try { effective = Session.getEffectiveUser().getEmail() || ''; } catch(e){}
+
+  var d = {
+    activeUser:    active,
+    effectiveUser: effective,
+    allowedWritersGate: !!(CFG.ALLOWED_WRITERS && CFG.ALLOWED_WRITERS.length),
+    masterFileSet: !!CFG.MASTER_FILE_ID,
+    usersTabFound: false,
+    emailColFound: false,
+    inUsersTab:    false,
+    canWrite:      false,
+    reason:        ''
+  };
+
+  if (!active) {
+    d.reason = 'activeUser is empty — web app is NOT running as "Execute as: User accessing the web app", '
+             + 'or access is not restricted to the domain. Google returns no email for anonymous access. '
+             + 'Re-deploy: Execute as = User accessing the web app, Who has access = Anyone within aotga.com.';
+    d.canWrite = false;
+    return d;
+  }
+  if (d.allowedWritersGate) {
+    d.canWrite = CFG.ALLOWED_WRITERS.indexOf(active) >= 0;
+    d.reason   = d.canWrite ? 'in ALLOWED_WRITERS' : active + ' not in ALLOWED_WRITERS list';
+    return d;
+  }
+  if (!CFG.MASTER_FILE_ID) {
+    d.canWrite = true;
+    d.reason   = 'no MASTER_FILE_ID gate — domain user allowed';
+    return d;
+  }
+  try {
+    var ss = SpreadsheetApp.openById(CFG.MASTER_FILE_ID);
+    var sh = ss.getSheetByName(CFG.USERS_TAB);
+    if (!sh) {
+      d.canWrite = true;
+      d.reason   = 'Users tab "' + CFG.USERS_TAB + '" not found — gate open, domain user allowed';
+      return d;
+    }
+    d.usersTabFound = true;
+    var values   = sh.getDataRange().getValues();
+    var emailCol = values[0].indexOf('Email');
+    if (emailCol < 0) {
+      d.canWrite = true;
+      d.reason   = 'No "Email" column header in Users tab — gate open, domain user allowed';
+      return d;
+    }
+    d.emailColFound = true;
+    for (var r = 1; r < values.length; r++) {
+      if (String(values[r][emailCol]||'').trim().toLowerCase() === active.toLowerCase()) {
+        d.inUsersTab = true; break;
+      }
+    }
+    d.canWrite = d.inUsersTab;
+    d.reason   = d.inUsersTab
+      ? active + ' found in Users tab'
+      : active + ' NOT in Users tab "' + CFG.USERS_TAB + '" (Email column) — add this email there to grant write access';
+    return d;
+  } catch(err) {
+    d.canWrite = true;
+    d.reason   = 'Users-tab check threw (' + (err.message||err) + ') — fail-open, domain user allowed';
+    return d;
+  }
 }
 
 function _log(user, action, detail) {
