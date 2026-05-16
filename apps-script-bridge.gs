@@ -123,27 +123,18 @@ var SLA = {
   'DEFAULT': {ci:-180,cc:-45,go:-45,brief:60,post:20,total:8, roles:[['SUPERVISOR',1,'SUP','ALL'],['CHECK-IN',4,'CT/G','CI'],['ARRIVAL',1,'ARR','ARR'],['GATE MONITOR',1,'GM','GATE'],['GATE AGENT',1,'GA','GATE']]}
 };
 function getSLAraw(airline){ return SLA[airline] || SLA['DEFAULT']; }
-// CT/G covers GATE: when an SLA defines a CT/G role the check-in CT/G
-// staffing also works the gate, so GA/GATE slots are absorbed. Effective
-// roles/total drop GA/GATE so autoAssignDay never demands separate gate
-// agents and the count matches the client. Timing uses getSLAraw.
-function slaEffective(sla){
-  if (!sla || !sla.roles) return sla;
-  if (sla._eff) return sla._eff;
-  var hasCTG = sla.roles.some(function(r){return arBaseCode(r.length>=3?r[2]:r[0])==='CT/G';});
-  var eff = sla;
-  if (hasCTG){
-    var drop = 0;
-    var roles = sla.roles.filter(function(r){
-      var b = arBaseCode(r.length>=3?r[2]:r[0]);
-      if (b==='GA' || b==='GATE'){ drop += r[1]; return false; }
-      return true;
-    });
-    eff = Object.assign({}, sla, {roles:roles, total:Math.max(0,(sla.total||0)-drop), _ctgCoversGate:true});
-  }
-  try { Object.defineProperty(sla,'_eff',{value:eff,enumerable:false}); } catch(e){ sla._eff=eff; }
-  return eff;
+// SLA roles are the TRUE required headcount, gate included. Whether one
+// person works check-in only, gate only, or CT/G (both) is decided at
+// assignment time by autoAssignDay based on how many team staff remain —
+// NOT by pre-dropping gate here. Kept as an identity passthrough so every
+// caller (gap/coverage/support/auto) sees the real role set.
+function slaEffective(sla){ return sla; }
+function _hasCTG(sla){
+  return !!(sla && sla.roles && sla.roles.some(function(r){
+    return arBaseCode(r.length>=3?r[2]:r[0])==='CT/G';
+  }));
 }
+function _isGateCode(code){ var b=arBaseCode(code); return b==='GA'||b==='GATE'; }
 function getSLA(airline){ return slaEffective(getSLAraw(airline)); }
 
 
@@ -745,6 +736,33 @@ function autoAssignDay(body, actor) {
       (existing[r]||[]).forEach(function(sid){if(sid)usedThisFlight[sid]=true;});
     });
 
+    // Adaptive CT/G ↔ GATE: gate is real work. Fill it from fresh own-team
+    // staff first; only when the team has no one left does a person already
+    // on a CT/G slot this flight also work the gate (CT/G dual); cross-team
+    // is the last resort. So a full team → separate CT and G people; a thin
+    // team → some people do CT/G; very thin → borrow another team.
+    var hasCTG = _hasCTG(sla);
+    var gateDoubled = {};
+    function ctgHolderIds(){
+      var ids = [];
+      Object.keys(existing).forEach(function(rc){
+        if (arBaseCode(rc)==='CT/G') (existing[rc]||[]).forEach(function(s){if(s)ids.push(s);});
+      });
+      newAssignments.forEach(function(a){
+        if (a.fi===f.id && arBaseCode(a.role)==='CT/G') ids.push(a.empId);
+      });
+      return ids;
+    }
+    function pickGateDouble(){
+      var ids = ctgHolderIds();
+      for (var k=0;k<ids.length;k++){
+        if (gateDoubled[ids[k]]) continue;
+        var st = pool.filter(function(s){return s.i===ids[k] && s.t===f.team;})[0];
+        if (st) return st;
+      }
+      return null;
+    }
+
     // ── Role priority: staged group (SUP → SNR control → open pool),
     //    then area ALL → CI → ARR → GATE within a group.
     var areaPriority = {ALL:0, CI:1, ARR:2, GATE:3};
@@ -759,7 +777,14 @@ function autoAssignDay(body, actor) {
       var have  = (existing[jobCode]||[]).filter(function(x){return x;}).length;
       var need  = count - have;
       for (var slot = have; slot < count; slot++) {
-        var cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso);
+        var cand = null, dual = false;
+        if (hasCTG && _isGateCode(jobCode)) {
+          cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso, 'home');
+          if (!cand) { var dbl = pickGateDouble(); if (dbl) { cand = dbl; dual = true; } }
+          if (!cand) cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso, 'cross');
+        } else {
+          cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso);
+        }
         if (!cand) {
           violations.push({date:iso, flight:f.flight_no, team:f.team, role:jobCode, slot:slot, reason:'no candidate available'});
           break;
@@ -768,8 +793,12 @@ function autoAssignDay(body, actor) {
           date:iso, team:f.team, flight:f.flight_no, role:jobCode, slot:slot,
           empId:cand.i, empName:cand.n+' '+cand.ln, fi:f.id
         });
-        usedThisFlight[cand.i] = true;
-        lockBusy(cand.i, tl.brief, tl.post, f.id);
+        if (dual) {
+          gateDoubled[cand.i] = true;   // already used+busy as CT/G — doubling is intentional, don't re-lock
+        } else {
+          usedThisFlight[cand.i] = true;
+          lockBusy(cand.i, tl.brief, tl.post, f.id);
+        }
       }
     });
   });
@@ -831,7 +860,9 @@ function roleGroupRank(jobCode){
 }
 
 // Pick best candidate for a role at a team — try home, then cross-team
-function pickCandidate(pool, team, jobCode, brief, post, usedThisFlight, busy, roster, iso) {
+// scope: 'home' = own team only · 'cross' = other teams only ·
+// undefined/'any' = home then cross (legacy behaviour, control roles).
+function pickCandidate(pool, team, jobCode, brief, post, usedThisFlight, busy, roster, iso, scope) {
   // Position priority is role-specific (SUP-only / agent-first / SNR-first)
   var posOrder = arRoleOrder(jobCode);
   function isBusy(id){ var w=busy[id]||[]; return w.some(function(x){return brief<x.end && post>x.start;}); }
@@ -847,18 +878,20 @@ function pickCandidate(pool, team, jobCode, brief, post, usedThisFlight, busy, r
       return s.t===t && s.p===p && !usedThisFlight[s.i] && !isBusy(s.i) && onShift(s);
     });
   }
-  // Home team first
-  for (var i = 0; i < posOrder.length; i++) {
-    var c = candidatesAt(team, posOrder[i]);
-    if (c.length) return c[0];
+  if (scope !== 'cross') {
+    for (var i = 0; i < posOrder.length; i++) {
+      var c = candidatesAt(team, posOrder[i]);
+      if (c.length) return c[0];
+    }
   }
-  // Cross-team fallback
-  for (var j = 0; j < posOrder.length; j++) {
-    var p = posOrder[j];
-    var x = pool.filter(function(s){
-      return s.t !== team && s.p === p && !usedThisFlight[s.i] && !isBusy(s.i) && onShift(s);
-    });
-    if (x.length) return Object.assign({}, x[0], {fromOther:true});
+  if (scope !== 'home') {
+    for (var j = 0; j < posOrder.length; j++) {
+      var p = posOrder[j];
+      var x = pool.filter(function(s){
+        return s.t !== team && s.p === p && !usedThisFlight[s.i] && !isBusy(s.i) && onShift(s);
+      });
+      if (x.length) return Object.assign({}, x[0], {fromOther:true});
+    }
   }
   return null;
 }
