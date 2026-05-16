@@ -638,10 +638,31 @@ function autoAssignDay(body, actor) {
   };
 }
 
+// ── Position → Role eligibility + priority (mirrors AR_RULES in Index.html)
+// Positions normalized to SUP / SNR / PSA. Array order = pick priority.
+// CT/G covers GATE: roles are filled CI→GATE (areaPriority in autoAssignDay)
+// and usedThisFlight blocks re-using one person, so a CT/G person is never
+// also counted as a separate gate agent for the same flight.
+var AR_RULES = {
+  'SUP' : ['SUP'],
+  'CT/G': ['SUP','SNR','PSA'],
+  'GA'  : ['PSA','SNR','SUP'],
+  'GATE': ['PSA','SNR','SUP'],
+  'GM'  : ['SNR','PSA','SUP'],
+  'ARR' : ['PSA','SNR'],
+  'STBY': ['PSA','SNR','SUP'],
+  'FC'  : ['SUP','SNR'],
+  'CF'  : ['SUP','SNR'],
+  'SOD' : ['SUP','SNR'],
+  'DEFAULT': ['SUP','SNR','PSA']
+};
+function arBaseCode(code){ return String(code||'').replace(/\d+$/,'').toUpperCase(); }
+function arRoleOrder(code){ return AR_RULES[arBaseCode(code)] || AR_RULES.DEFAULT; }
+
 // Pick best candidate for a role at a team — try home, then cross-team
 function pickCandidate(pool, team, jobCode, brief, post, usedThisFlight, busy) {
-  // Sort order: PSA → SNR → SUP  (balance OT — give agents priority)
-  var posOrder = ['PSA','SNR','SUP'];
+  // Position priority is role-specific (SUP-only / agent-first / SNR-first)
+  var posOrder = arRoleOrder(jobCode);
   function isBusy(id){ var w=busy[id]||[]; return w.some(function(x){return brief<x.end && post>x.start;}); }
   function candidatesAt(t, p) {
     return pool.filter(function(s){

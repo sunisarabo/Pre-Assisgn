@@ -440,11 +440,47 @@ var SOP = SLA;
    Supervisors decide on the floor based on real-time conditions. */
 var ROLE_GROUP = {};
 
-/* Sort order for picker — prefer Agent (PSA) to balance OT, but no constraint */
-function rolePosOrder(code){ return ['PSA','SNR','SUP']; }
+/* ── Position → Role eligibility + priority (shared with server .gs) ──
+   Positions in this dataset are normalized to SUP / SNR / PSA only.
+   Array order = assignment priority (earlier = picked first).
+     SUP   → Supervisor only
+     CT/G  → anyone; SUP→SNR→PSA. CT/G covers GATE (1 person = 1 slot,
+             never also counted as a separate gate agent for that flight)
+     GA/GATE → agent-first (PSA→SNR→SUP)
+     GM    → SNR-first (SNR→PSA), supervisor last resort
+     ARR   → agent-first, no supervisor
+     FC/CF/SOD → SUP→SNR
+   "GA2" / "GATE3" etc. strip trailing digits to the base code. */
+var AR_RULES = {
+  'SUP' : ['SUP'],
+  'CT/G': ['SUP','SNR','PSA'],
+  'GA'  : ['PSA','SNR','SUP'],
+  'GATE': ['PSA','SNR','SUP'],
+  'GM'  : ['SNR','PSA','SUP'],
+  'ARR' : ['PSA','SNR'],
+  'STBY': ['PSA','SNR','SUP'],
+  'FC'  : ['SUP','SNR'],
+  'CF'  : ['SUP','SNR'],
+  'SOD' : ['SUP','SNR'],
+  'DEFAULT': ['SUP','SNR','PSA']
+};
+var AR_CTG_COVERS_GATE = true;
+function arBaseCode(code){ return String(code||'').replace(/\d+$/,'').toUpperCase(); }
+function arRoleOrder(code){ return AR_RULES[arBaseCode(code)] || AR_RULES.DEFAULT; }
 
-/* No eligibility check — every active staff can fill every code */
-function rolePosOK(code, pos){ return true; }
+/* Eligibility: position must appear in the role's rule list */
+function rolePosOK(code, pos){ return arRoleOrder(code).indexOf(pos) >= 0; }
+
+/* Priority order of positions for a given role code */
+function rolePosOrder(code){ return arRoleOrder(code); }
+
+/* True if this flight's SLA defines a CT/G role (→ CT/G staffing also
+   covers gate; engine must not assign one person to CT/G *and* GA) */
+function arSlaHasCTG(sla){
+  return !!(sla && sla.roles && sla.roles.some(function(r){
+    return arBaseCode(r.length>=3?r[2]:r[0]) === 'CT/G';
+  }));
+}
 
 /* ── ROLE CODE DEFINITIONS — printed on daily worksheet ─────────── */
 var ROLE_DEFS = [
@@ -1943,11 +1979,116 @@ function renderReport() {
     </div>`;
 }
 
-/* ── Support / Gap / others — simple stubs that link to functionality ─── */
-function renderSupport() {
-  return '<div class="phdr"><div><h2>🆘 Cross-team Support Finder</h2><div class="sub">Find staff from other teams who can support a flight</div></div></div>'+
-    '<div class="card"><div class="empty"><div class="ico">🆘</div><div>เลือกสายการบินเพื่อหาคนช่วยข้ามทีม</div></div></div>';
+/* ── Cross-team Support Finder ──────────────────────────────────────
+   Pick a flight with role gaps → list staff from OTHER teams who are
+   position-eligible (AR_RULES), on a working shift that covers the
+   flight window, and not already busy on an overlapping flight. */
+function arShiftWindow(staffId, team, date){
+  var info = lookupShift(state.roster[team+'-'+date+'-'+staffId]);
+  if (!info || info.kind !== 'WORK') return null;
+  var si = pt(info.in), so = pt(info.out);
+  if (si==null || so==null) return null;
+  if (so <= si) so += 1440;            // overnight shift
+  return {s:si, e:so, code:state.roster[team+'-'+date+'-'+staffId], hrs:info.hrs};
 }
+function arBusyWindows(staffId, date, excludeFid){
+  var out = [];
+  state.flights.forEach(function(f){
+    if (f.flight_date !== date || f.id === excludeFid) return;
+    var fa = state.assignments[f.team+'-'+date+'-'+f.id] || {};
+    var on = Object.keys(fa).some(function(r){return (fa[r]||[]).indexOf(staffId) >= 0;});
+    if (!on) return;
+    var tl = computeTL(f); if (!tl) return;
+    out.push({s:tl.brief, e:tl.post, flt:f.flight_no});
+  });
+  return out;
+}
+function renderSupport(){
+  var date = state.date;
+  var dayFlights = state.flights
+    .filter(function(f){return f.flight_date===date && inDept(f.team);})
+    .sort(function(a,b){return (pt(a.dep_time)||0)-(pt(b.dep_time)||0);});
+  var head = '<div class="phdr"><div><h2>🆘 Cross-team Support Finder</h2><div class="sub">'+esc(date)+
+    ' · หาคนจากทีมอื่นมาช่วยเที่ยวบินที่ขาดคน</div></div>'+
+    '<div><input type="date" class="input" value="'+date+'" onchange="state.date=this.value;render();" style="width:auto">'+
+    '<select class="select" style="width:auto;margin-left:8px" onchange="state.supportFid=this.value?parseInt(this.value):null;render();">'+
+      '<option value="">— เลือกเที่ยวบิน —</option>'+
+      dayFlights.map(function(f){
+        return '<option value="'+f.id+'"'+(state.supportFid===f.id?' selected':'')+'>'+
+          esc(f.dep_time+' · '+f.flight_no+' · '+f.team+' ('+f.airline+')')+'</option>';
+      }).join('')+
+    '</select></div></div>';
+
+  if (dayFlights.length===0)
+    return head+'<div class="card"><div class="empty"><div class="ico">🆘</div><div>ไม่มีเที่ยวบินในวันนี้</div></div></div>';
+  var f = dayFlights.find(function(x){return x.id===state.supportFid;});
+  if (!f)
+    return head+'<div class="card"><div class="empty"><div class="ico">👆</div><div>เลือกเที่ยวบินด้านบนเพื่อหาคนช่วย</div></div></div>';
+
+  var sla = getSLA(f.airline), tl = computeTL(f);
+  if (!tl) return head+'<div class="card"><div class="empty"><div class="ico">⚠</div><div>เที่ยวบินนี้ไม่มีเวลา STD</div></div></div>';
+  var fkey = f.team+'-'+date+'-'+f.id, fa = state.assignments[fkey]||{};
+
+  var gaps = [];
+  sla.roles.forEach(function(r){
+    var label=r[0], cnt=r[1], code=r.length>=3?r[2]:r[0];
+    var have=(fa[code]||[]).filter(function(x){return x;}).length;
+    if (have<cnt) gaps.push({code:code, label:label, gap:cnt-have, need:cnt, have:have});
+  });
+
+  var info = '<div class="card" style="margin-bottom:10px"><div style="font-size:13px;line-height:1.7">'+
+    '<b>'+esc(f.flight_no)+'</b> · '+esc(f.airline)+' · ทีม <span class="badge badge-brand">'+esc(f.team)+'</span> · STD '+esc(f.dep_time)+
+    ' · Briefing '+fm(tl.brief)+' → Post '+fm(tl.post)+
+    '<br>SLA รวม '+sla.total+' คน · '+(gaps.length?('<span class="badge badge-red">ขาด '+gaps.reduce(function(a,g){return a+g.gap;},0)+' ใน '+gaps.length+' role</span>'):'<span class="badge badge-green">ครบแล้ว</span>')+
+    '</div></div>';
+  if (!gaps.length) return head+info+'<div class="empty"><div class="ico">✓</div><div style="color:#059669">เที่ยวบินนี้คนครบแล้ว ไม่ต้องยืมทีมอื่น</div></div>';
+
+  var blocks = gaps.map(function(g){
+    var cands = state.staff.filter(function(s){
+      return s.active && inDept(s) && s.t!==f.team && rolePosOK(g.code, s.p);
+    }).map(function(s){
+      var sw = arShiftWindow(s.i, s.t, date);
+      if (!sw) return null;                                  // off / no shift
+      var covers = sw.s<=tl.brief && sw.e>=tl.post;
+      var overlap = Math.min(sw.e,tl.post)-Math.max(sw.s,tl.brief);
+      if (!covers && overlap<60) return null;                // can't realistically help
+      var busy = arBusyWindows(s.i, date, f.id).filter(function(b){return tl.brief<b.e && tl.post>b.s;});
+      if (busy.length) return null;                          // already on overlapping flight
+      var prio = rolePosOrder(g.code).indexOf(s.p);
+      return {s:s, sw:sw, covers:covers, prio:prio<0?9:prio};
+    }).filter(Boolean).sort(function(a,b){
+      return a.prio-b.prio || (b.covers?1:0)-(a.covers?1:0) || a.sw.hrs-b.sw.hrs;
+    });
+
+    var rows = cands.length===0
+      ? '<tr><td colspan="6" style="text-align:center;color:var(--sub);padding:14px">ไม่มีคนจากทีมอื่นที่ว่างและคุณสมบัติตรง</td></tr>'
+      : cands.map(function(c){
+          var s=c.s;
+          return '<tr><td><b>'+esc(s.n)+'</b><br><span style="font-size:9px;color:var(--sub)">'+esc(s.i)+'</span></td>'+
+            '<td><span class="badge badge-brand">'+esc(s.t)+'</span></td>'+
+            '<td>'+esc(s.p)+'</td>'+
+            '<td class="mono">'+esc(c.sw.code||'')+' '+fm(c.sw.s)+'-'+fm(c.sw.e%1440)+'</td>'+
+            '<td>'+(c.covers?'<span class="badge badge-green">ครอบคลุม</span>':'<span class="badge badge-amber">บางส่วน</span>')+'</td>'+
+            '<td style="text-align:right"><button class="btn btn-primary btn-sm" onclick="finderAssign(\''+fkey+'\',\''+g.code+'\',\''+s.i+'\')">ยืมมาช่วย</button></td></tr>';
+        }).join('');
+
+    return '<div class="card" style="margin-bottom:10px">'+
+      '<div style="font-weight:600;margin-bottom:6px">'+esc(g.label)+' <span class="badge badge-red">ขาด '+g.gap+'</span> '+
+        '<span style="font-size:11px;color:var(--sub)">('+g.have+'/'+g.need+' · ลำดับ '+rolePosOrder(g.code).join('→')+')</span></div>'+
+      '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>NAME</th><th>TEAM</th><th>POS</th><th>SHIFT</th><th>COVER</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+  }).join('');
+
+  return head+info+blocks;
+}
+window.finderAssign = function(fkey, code, sid){
+  if (!state.canWrite && state._apiOn){ toast('อ่านอย่างเดียว — แก้ไขไม่ได้'); return; }
+  if (!state.assignments[fkey]) state.assignments[fkey] = {};
+  if (!state.assignments[fkey][code]) state.assignments[fkey][code] = [];
+  if (state.assignments[fkey][code].indexOf(sid) < 0) state.assignments[fkey][code].push(sid);
+  lsSave();
+  toast('ยืม '+findStaff(sid).n+' มาช่วยแล้ว');
+  render();
+};
 function renderGap() {
   var date = state.date;
   var shorts = [];
