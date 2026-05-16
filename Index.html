@@ -983,7 +983,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'gantt-time-v3-2026-05-16';
+var BUILD = 'auto-shift-v4-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} }
@@ -1182,19 +1182,28 @@ function solveDay(team, date) {
   var asn = []; var viol = [];
   function isBusy(id, s, e){var w=busy[id]||[];return w.some(function(x){return s<x.end&&e>x.start;});}
   function lock(id,s,e){if(!busy[id])busy[id]=[];busy[id].push({start:s,end:e});}
-  // Find a candidate for a role-code at a team — respect position eligibility
+  // Staff must be on a WORK shift that day that covers the flight window
+  // (OFF / leave / no-shift are excluded). covers fully OR overlaps ≥60min.
+  function shiftOK(s, brief, end){
+    var sw = arShiftWindow(s.i, s.t, date);
+    if (!sw) return false;
+    if (sw.s<=brief && sw.e>=end) return true;
+    return (Math.min(sw.e,end) - Math.max(sw.s,brief)) >= 60;
+  }
+  // Find a candidate for a role-code at a team — respect position eligibility,
+  // shift coverage, and no double-booking across overlapping flights.
   function find(roleCode, t, brief, end, used) {
     var posOrder = rolePosOrder(roleCode);
     // Try home team first, in priority position order
     for (var i=0;i<posOrder.length;i++){
       var p = posOrder[i];
-      var home = pool.filter(function(s){return s.t===t && s.p===p && !used[s.i] && !isBusy(s.i,brief,end);});
+      var home = pool.filter(function(s){return s.t===t && s.p===p && !used[s.i] && !isBusy(s.i,brief,end) && shiftOK(s,brief,end);});
       if (home.length) return home[0];
     }
-    // Cross-team fallback (still respect eligibility)
+    // Cross-team fallback (still respect eligibility + shift)
     for (var j=0;j<posOrder.length;j++){
       var p2 = posOrder[j];
-      var x = pool.filter(function(s){return s.t!==t && s.p===p2 && !used[s.i] && !isBusy(s.i,brief,end);});
+      var x = pool.filter(function(s){return s.t!==t && s.p===p2 && !used[s.i] && !isBusy(s.i,brief,end) && shiftOK(s,brief,end);});
       if (x.length) return Object.assign({}, x[0], {fromOther:true});
     }
     return null;
@@ -1858,8 +1867,9 @@ function renderTeamAssign() {
   // Build flight columns header (each flight gets one col with airline+flight#+STA/STD)
   var fltHeaders = flights.map(function(f){
     var sop = getSOP(f.airline);
-    var open = pt(f.dep_time) + sop.open;
-    var close = pt(f.dep_time) + sop.close;
+    var tlh = computeTL(f);
+    var open = tlh ? tlh.open : null;
+    var close = tlh ? tlh.close : null;
     return '<th class="ta-flt-h"><div style="font-weight:800;color:'+teamColor(team)+'">'+esc(f.airline)+'</div><div style="font-weight:700">'+esc(f.flight_no)+'</div><div style="color:var(--sub);font-size:9px">'+esc(f.dep_time)+' '+esc(f.from)+'→'+esc(f.to)+'</div><div class="mono" style="font-size:9px;color:#0d9488">'+fm(open)+'/'+fm(close)+'</div></th>';
   }).join('');
 
