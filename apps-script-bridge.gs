@@ -781,6 +781,7 @@ function autoAssignDay(body, actor) {
       var need  = count - have;
       for (var slot = have; slot < count; slot++) {
         var cand = null, dual = false;
+        var isSup = roleGroupRank(jobCode) === 0;
         if (hasCTG && _isGateCode(jobCode)) {
           // CT/G is the normal model: a check-in person continues to the
           // gate, so fill gate from a CT/G holder first, then fresh own
@@ -790,7 +791,7 @@ function autoAssignDay(body, actor) {
           if (!cand) cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso, 'home');
           if (!cand) cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso, 'cross');
         } else {
-          cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso);
+          cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso, undefined, isSup);
         }
         if (!cand) {
           violations.push({date:iso, flight:f.flight_no, team:f.team, role:jobCode, slot:slot, reason:'no candidate available'});
@@ -802,6 +803,8 @@ function autoAssignDay(body, actor) {
         });
         if (dual) {
           gateDoubled[cand.i] = true;   // already used+busy as CT/G — doubling is intentional, don't re-lock
+        } else if (isSup) {
+          usedThisFlight[cand.i] = true; // supervises across flights — no time-lock
         } else {
           usedThisFlight[cand.i] = true;
           lockBusy(cand.i, tl.brief, tl.post, f.id);
@@ -869,10 +872,12 @@ function roleGroupRank(jobCode){
 // Pick best candidate for a role at a team — try home, then cross-team
 // scope: 'home' = own team only · 'cross' = other teams only ·
 // undefined/'any' = home then cross (legacy behaviour, control roles).
-function pickCandidate(pool, team, jobCode, brief, post, usedThisFlight, busy, roster, iso, scope) {
+// ignoreBusy: supervisory roles (SUP) oversee the shift, not one flight,
+// so one SUP may cover several flights even with overlapping windows.
+function pickCandidate(pool, team, jobCode, brief, post, usedThisFlight, busy, roster, iso, scope, ignoreBusy) {
   // Position priority is role-specific (SUP-only / agent-first / SNR-first)
   var posOrder = arRoleOrder(jobCode);
-  function isBusy(id){ var w=busy[id]||[]; return w.some(function(x){return brief<x.end && post>x.start;}); }
+  function isBusy(id){ if (ignoreBusy) return false; var w=busy[id]||[]; return w.some(function(x){return brief<x.end && post>x.start;}); }
   // On-shift gate: staffer must have a WORK shift that covers the flight
   // window (mirrors client shiftOK). Without this the server booked
   // OFF/leave staff. roster/iso may be absent in older callers → skip.

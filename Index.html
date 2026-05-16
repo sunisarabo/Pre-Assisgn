@@ -994,7 +994,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'ctg-normal-otext-v13-2026-05-16';
+var BUILD = 'sup-rotate-v14-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
@@ -1297,19 +1297,22 @@ function solveDay(team, date) {
   // Find a candidate for a role-code at a team — respect position eligibility,
   // shift coverage, no double-booking; rank by DCS skill + OT balance.
   // scope: 'home' own-team only · 'cross' other-teams only · else home→cross
-  function find(roleCode, t, brief, end, used, airline, scope) {
+  // ignoreBusy: supervisory roles (SUP) oversee the shift, not one flight,
+  // so one SUP may cover several flights even with overlapping windows.
+  function find(roleCode, t, brief, end, used, airline, scope, ignoreBusy) {
+    function free(s){ return ignoreBusy || !isBusy(s.i,brief,end); }
     var posOrder = rolePosOrder(roleCode);
     if (scope !== 'cross') {
       for (var i=0;i<posOrder.length;i++){
         var p = posOrder[i];
-        var home = pool.filter(function(s){return s.t===t && s.p===p && !used[s.i] && !isBusy(s.i,brief,end) && shiftOK(s,brief,end);});
+        var home = pool.filter(function(s){return s.t===t && s.p===p && !used[s.i] && free(s) && shiftOK(s,brief,end);});
         if (home.length) return rankCands(home, airline)[0];
       }
     }
     if (scope !== 'home') {
       for (var j=0;j<posOrder.length;j++){
         var p2 = posOrder[j];
-        var x = pool.filter(function(s){return s.t!==t && s.p===p2 && !used[s.i] && !isBusy(s.i,brief,end) && shiftOK(s,brief,end);});
+        var x = pool.filter(function(s){return s.t!==t && s.p===p2 && !used[s.i] && free(s) && shiftOK(s,brief,end);});
         if (x.length) return Object.assign({}, rankCands(x, airline)[0], {fromOther:true});
       }
     }
@@ -1376,17 +1379,19 @@ function solveDay(team, date) {
         var need = r[1]-have;
         for (var i=0;i<need;i++){
           var c = null, dual = false;
+          var isSup = ROLE_GROUP[code]==='SUP_ONLY';
           if (hasCTG && _isGateCode(code)) {
             var dbl = pickGateDouble();
             if (dbl){ c = dbl; dual = true; }
             if (!c) c = find(code, f.team, tl.brief, tl.post, used, f.airline, 'home');
             if (!c) c = find(code, f.team, tl.brief, tl.post, used, f.airline, 'cross');
           } else {
-            c = find(code, f.team, tl.brief, tl.post, used, f.airline);
+            c = find(code, f.team, tl.brief, tl.post, used, f.airline, undefined, isSup);
           }
           if (c){
             asn.push({key:key, role:k, sid:c.i});
-            if (dual){ gateDoubled[c.i]=true; }   // already used+locked as CT/G — intentional double
+            if (dual){ gateDoubled[c.i]=true; }     // already used+locked as CT/G — intentional double
+            else if (isSup){ used[c.i]=true; }      // supervises across flights — no time-lock
             else { used[c.i]=true; lock(c.i,tl.brief,tl.post); }
           }
           else { viol.push({flight:f, role:k}); break; }
