@@ -35,8 +35,9 @@ var CFG = {
   FLIGHT_TAB:       '',         // empty = first tab of Flight file
   USERS_TAB:        'Users',
   LOGS_TAB:         'Logs',
-  ROSTER_FILE_ID:   '1MEm0zlu-nlf396ISigHurgxUKr_X_V8IaNzQOWr_zgA',  // dedicated roster spreadsheet (separate from Pax Manpower)
+  ROSTER_FILE_ID:   '1MEm0zlu-nlf396ISigHurgxUKr_X_V8IaNzQOWr_zgA',  // dedicated roster spreadsheet (app DB, separate from Pax Manpower)
   ROSTER_TAB:       'Roster',   // tab name inside the roster spreadsheet
+  ROSTER_SRC_FILE_ID: '1acD7TSmlSdd-MjT3gqYkP6C-SW4JkqEXIRk74JhhHKU',  // the REAL manual monthly roster (read-only source)
   DATE_TAB_FORMAT:  'ddMMM',    // e.g. 13MAY  — matches BotConfig in Pax Manpower
 
   ASSIGNMENT_HEADERS: ['Date','Team','Flight','FI','Role','Slot','EmpID','EmpName','At','By'],
@@ -378,6 +379,112 @@ function pullRoster() {
     if (key && code) out[key] = code;
   }
   return out;
+}
+
+// ── Import the REAL manual monthly roster from Drive ──────────────────
+// Reads CFG.ROSTER_SRC_FILE_ID (the supervisor-maintained spreadsheet),
+// auto-detecting the grid geometry rather than assuming a fixed layout:
+//   • a "date header" row = a row with >=4 cells parseable as d/m/yyyy;
+//     each such column maps to an ISO date.
+//   • the employee-ID column = the column whose cells most often equal a
+//     known 6-8 digit staff id (matched against the staff master).
+// Team is taken from the staff master by id (the file's own team headers
+// are unreliable). Returns {cells:[{key:'TEAM-YYYY-MM-DD-ID', code}], …}
+// for the client to merge into state.roster — does NOT write any sheet,
+// so it is independent of the roster-save path.
+function importRosterFromDrive(body) {
+  var srcId = (body && body.fileId) || CFG.ROSTER_SRC_FILE_ID;
+  if (!srcId) throw new Error('importRosterFromDrive: no source file id');
+  var staff = pullStaff();
+  var teamById = {};
+  staff.forEach(function(s){ teamById[String(s.i)] = s.t; });
+
+  function isoFromDMY(v){
+    var m = String(v).match(/(\d{1,2})\s*\/\s*(\d{1,2})\s*\/\s*(\d{4})/);
+    if (!m) return null;
+    var d=+m[1], mo=+m[2], y=+m[3];
+    if (mo<1||mo>12||d<1||d>31) return null;
+    return y + '-' + (mo<10?'0':'') + mo + '-' + (d<10?'0':'') + d;
+  }
+  function normCode(v){
+    var c = String(v==null?'':v).trim();
+    if (!c) return '';
+    c = c.replace(/^\*/,'').toUpperCase();   // *H12 paid-holiday → H12
+    return c;
+  }
+
+  var ss = SpreadsheetApp.openById(srcId);
+  var sheets = ss.getSheets();
+  var cells = [], seen = {}, perSheet = [], matched = 0, unmatchedIds = {};
+
+  sheets.forEach(function(sh){
+    try {
+      var vals = sh.getDataRange().getValues();
+      if (!vals || vals.length < 2) return;
+      var nCols = 0;
+      vals.forEach(function(r){ if (r.length>nCols) nCols=r.length; });
+
+      // 1. date-header row + column→ISO map (pick the row with the most dates)
+      var bestRow = -1, bestMap = null, bestCount = 0;
+      for (var r=0; r<Math.min(vals.length, 12); r++){
+        var map = {}, cnt = 0;
+        for (var c=0; c<vals[r].length; c++){
+          var iso = isoFromDMY(vals[r][c]);
+          if (iso){ map[c]=iso; cnt++; }
+        }
+        if (cnt > bestCount){ bestCount=cnt; bestRow=r; bestMap=map; }
+      }
+      if (bestRow < 0 || bestCount < 4) return;   // not a roster grid
+
+      // 2. employee-id column = column with most known-staff ids below header
+      var idColScore = {};
+      for (var rr=bestRow+1; rr<vals.length; rr++){
+        for (var cc=0; cc<Math.min(nCols, 8); cc++){
+          var idv = String(vals[rr][cc]==null?'':vals[rr][cc]).replace(/\.0$/,'').trim();
+          if (/^\d{6,8}$/.test(idv) && teamById[idv]){
+            idColScore[cc] = (idColScore[cc]||0)+1;
+          }
+        }
+      }
+      var idCol = -1, idBest = 0;
+      Object.keys(idColScore).forEach(function(k){ if (idColScore[k]>idBest){ idBest=idColScore[k]; idCol=+k; } });
+      if (idCol < 0) return;
+
+      // 3. emit cells
+      var rowsHere = 0;
+      for (var d=bestRow+1; d<vals.length; d++){
+        var row = vals[d];
+        var id = String(row[idCol]==null?'':row[idCol]).replace(/\.0$/,'').trim();
+        if (!/^\d{6,8}$/.test(id)) continue;
+        var team = teamById[id];
+        if (!team){ unmatchedIds[id]=1; continue; }
+        matched++;
+        Object.keys(bestMap).forEach(function(colStr){
+          var col = +colStr;
+          var code = normCode(row[col]);
+          if (!code) return;
+          var key = team + '-' + bestMap[col] + '-' + id;
+          if (seen[key]) return;            // first sheet wins on conflict
+          seen[key] = 1;
+          cells.push({ key:key, code:code });
+        });
+        rowsHere++;
+      }
+      if (rowsHere) perSheet.push({ sheet:sh.getName(), rows:rowsHere, dates:bestCount });
+    } catch (e) {
+      perSheet.push({ sheet:sh.getName(), error:String(e && e.message || e) });
+    }
+  });
+
+  return {
+    ok: true,
+    fileId: srcId,
+    cells: cells,
+    n: cells.length,
+    staffMatched: matched,
+    unmatched: Object.keys(unmatchedIds).length,
+    sheets: perSheet
+  };
 }
 
 // body: { cells: [ {key, code}, ... ] }  — code '' / null = delete the cell

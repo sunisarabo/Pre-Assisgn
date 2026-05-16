@@ -994,7 +994,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'sup-rotate-v14-2026-05-16';
+var BUILD = 'roster-drive-import-v15-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
@@ -2359,7 +2359,8 @@ function renderRoster() {
   }
   return `<div class="phdr"><div><h2>🗓️ Monthly Roster</h2><div class="sub">${TEAM_LABELS[team]} (${team}) · ${y}-${p2(m+1)} · ${staff.length} staff · ${teamTotal}h total · ${teamOTHours}h OT · ${teamViolations} weekly violations</div></div>
     <div><select class="select" onchange="state.team=this.value;render();" style="width:auto">${deptTeams(state.dept).map(function(t){return '<option value="'+t+'"'+(team===t?' selected':'')+'>'+t+'</option>';}).join('')}</select>
-    <button class="btn btn-primary btn-sm" onclick="rosterFill()" style="margin-left:8px">Auto Fill</button></div></div>
+    <button class="btn btn-secondary btn-sm" onclick="importRosterDrive()" style="margin-left:8px" title="อ่านกะจริงจากไฟล์ Roster ใน Google Drive">📥 Import Drive</button>
+    <button class="btn btn-primary btn-sm" onclick="rosterFill()" style="margin-left:8px" title="สร้างกะจำลอง (สำหรับทดสอบเท่านั้น)">Auto Fill</button></div></div>
   ${alertBanner}
   <div style="font-size:11px;color:var(--sub);margin:0 0 8px 4px">💡 Click cell → set shift · Click <b>Wk OT</b> column → see weekly breakdown · 🔴 row = OT violation (>36h/week)</div>
   <div class="roster-wrap"><table class="roster">
@@ -2479,6 +2480,26 @@ window.setRoster = function(sid, ds){
   setTimeout(function(){var s=document.getElementById('shiftSearch'); if(s)s.focus();},50);
 };
 window.rosterFill = function(){var team=state.team==='ALL'?'EK':state.team;var d=new Date(state.date),y=d.getFullYear(),m=d.getMonth(),days=new Date(y,m+1,0).getDate();var WORK=['G12','G10','H10','H12'];var n=0;getStaffByTeam(team).forEach(function(s,idx){var off=idx%6;for(var d=1;d<=days;d++){var slot=(d+off)%6;var code=slot<4?WORK[slot]:'OFF';var k=team+'-'+y+'-'+p2(m+1)+'-'+p2(d)+'-'+s.i;if(!state.roster[k]){state.roster[k]=code;n++;}}});lsSave();toast('Filled '+n+' cells');render();};
+
+// Pull the REAL monthly roster from the Drive source file (server parses
+// the grid + maps employee-id → team via the staff master) and merge it
+// into state.roster, overwriting synthetic codes. In-memory + lsSave;
+// independent of the (currently failing) roster-save path.
+window.importRosterDrive = async function(){
+  toast('กำลังอ่าน Roster จริงจาก Drive…');
+  try {
+    var d = await gsRun('importRosterFromDrive', {});
+    if (!d || d.error) throw new Error(d && d.error ? d.error : 'no response');
+    var cells = d.cells || [], n = 0;
+    cells.forEach(function(c){ if (c && c.key){ state.roster[c.key] = c.code; n++; } });
+    lsSave();
+    render();
+    toast('นำเข้า '+n+' กะ · staff ตรง '+d.staffMatched+' · id ไม่ตรง '+d.unmatched+
+          (d.sheets&&d.sheets.length?(' · '+d.sheets.length+' แท็บ'):''));
+  } catch(e){
+    toast('Import ล้มเหลว: '+e.message);
+  }
+};
 
 function renderMaster() {
   var team = state.team;
