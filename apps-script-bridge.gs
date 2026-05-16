@@ -120,7 +120,29 @@ var SLA = {
   'S7':      {ci:-180,cc:-45,go:-45,brief:30,post:20,total:11,roles:[['SUPERVISOR',1,'SUP','ALL'],['CHECK-IN',5,'CT/G','CI'],['ARRIVAL',1,'ARR','ARR'],['GATE MONITOR',1,'GM','GATE'],['GATE AGENT',3,'GA','GATE']]},
   'DEFAULT': {ci:-180,cc:-45,go:-45,brief:60,post:20,total:8, roles:[['SUPERVISOR',1,'SUP','ALL'],['CHECK-IN',4,'CT/G','CI'],['ARRIVAL',1,'ARR','ARR'],['GATE MONITOR',1,'GM','GATE'],['GATE AGENT',1,'GA','GATE']]}
 };
-function getSLA(airline){ return SLA[airline] || SLA['DEFAULT']; }
+function getSLAraw(airline){ return SLA[airline] || SLA['DEFAULT']; }
+// CT/G covers GATE: when an SLA defines a CT/G role the check-in CT/G
+// staffing also works the gate, so GA/GATE slots are absorbed. Effective
+// roles/total drop GA/GATE so autoAssignDay never demands separate gate
+// agents and the count matches the client. Timing uses getSLAraw.
+function slaEffective(sla){
+  if (!sla || !sla.roles) return sla;
+  if (sla._eff) return sla._eff;
+  var hasCTG = sla.roles.some(function(r){return arBaseCode(r.length>=3?r[2]:r[0])==='CT/G';});
+  var eff = sla;
+  if (hasCTG){
+    var drop = 0;
+    var roles = sla.roles.filter(function(r){
+      var b = arBaseCode(r.length>=3?r[2]:r[0]);
+      if (b==='GA' || b==='GATE'){ drop += r[1]; return false; }
+      return true;
+    });
+    eff = Object.assign({}, sla, {roles:roles, total:Math.max(0,(sla.total||0)-drop), _ctgCoversGate:true});
+  }
+  try { Object.defineProperty(sla,'_eff',{value:eff,enumerable:false}); } catch(e){ sla._eff=eff; }
+  return eff;
+}
+function getSLA(airline){ return slaEffective(getSLAraw(airline)); }
 
 // ───────────────────────────────────────────────────────────────────────
 // Airline-code → Team mapping (from production)
@@ -687,7 +709,7 @@ function pickCandidate(pool, team, jobCode, brief, post, usedThisFlight, busy) {
 
 // Compute time window for a flight: [brief, post] in minutes from midnight
 function computeTL(flight) {
-  var sla = getSLA(flight.airline);
+  var sla = getSLAraw(flight.airline);
   var std = _parseHHMM(flight.dep_time);
   if (std == null) return null;
   return {

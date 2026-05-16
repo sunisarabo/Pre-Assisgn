@@ -1135,14 +1135,37 @@ function p2(n){return n<10?'0'+n:''+n;}
 function esc(s){if(s==null)return'';return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 function pt(t){if(!t)return null;var m=String(t).match(/(\d{1,2})[:.](\d{2})/);return m?parseInt(m[1])*60+parseInt(m[2]):null;}
 function fm(min){if(min==null)return'--:--';var v=((min%1440)+1440)%1440;return p2(Math.floor(v/60))+':'+p2(v%60);}
-function getSOP(a){return SLA[a]||SLA.DEFAULT;}
-function getSLA(a){return SLA[a]||SLA.DEFAULT;}
+function getSLAraw(a){return SLA[a]||SLA.DEFAULT;}
+/* CT/G covers GATE: when an SLA defines a CT/G role, the check-in CT/G
+   staffing also works the gate, so GA/GATE slots are absorbed (not a
+   separate requirement). Effective roles/total drop GA/GATE so gap,
+   coverage %, dashboard and the worksheet never inflate. Timing fields
+   (ci/cc/go/brief/post) are untouched — computeTL uses getSLAraw. */
+function slaEffective(sla){
+  if (!sla || !sla.roles) return sla;
+  if (sla._eff) return sla._eff;
+  var hasCTG = sla.roles.some(function(r){return arBaseCode(r.length>=3?r[2]:r[0])==='CT/G';});
+  var eff = sla;
+  if (hasCTG){
+    var drop = 0;
+    var roles = sla.roles.filter(function(r){
+      var b = arBaseCode(r.length>=3?r[2]:r[0]);
+      if (b==='GA' || b==='GATE'){ drop += r[1]; return false; }
+      return true;
+    });
+    eff = Object.assign({}, sla, {roles:roles, total:Math.max(0,(sla.total||0)-drop), _ctgCoversGate:true});
+  }
+  try { Object.defineProperty(sla,'_eff',{value:eff,enumerable:false}); } catch(e){ sla._eff=eff; }
+  return eff;
+}
+function getSOP(a){return slaEffective(getSLAraw(a));}
+function getSLA(a){return slaEffective(getSLAraw(a));}
 function getStaffByTeam(t){return state.staff.filter(function(s){return (t==='ALL'||s.t===t) && s.active && inDept(s);});}
 function findStaff(id){return state.staff.find(function(s){return s.i===id;});}
 function toast(m){var t=document.getElementById('toast');if(!t){t=document.createElement('div');t.id='toast';t.className='toast';document.body.appendChild(t);}t.textContent=m;t.classList.add('on');setTimeout(function(){t.classList.remove('on');},2500);}
 
 function computeTL(f){
-  var s=getSLA(f.airline),std=pt(f.dep_time);
+  var s=getSLAraw(f.airline),std=pt(f.dep_time);
   if(std==null)return null;
   // Support both old (open/close/gate) and new (ci/cc/go) field names
   var ci=s.ci!=null?s.ci:s.open, cc=s.cc!=null?s.cc:s.close, go=s.go!=null?s.go:s.gate;
