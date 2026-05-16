@@ -35,9 +35,7 @@ var CFG = {
   FLIGHT_TAB:       '',         // empty = first tab of Flight file
   USERS_TAB:        'Users',
   LOGS_TAB:         'Logs',
-  ROSTER_FILE_ID:   '',         // '' = auto-create a SEPARATE spreadsheet
-                                //      (kept out of the crowded Pax Manpower
-                                //      file); id remembered in ScriptProperties
+  ROSTER_FILE_ID:   '1MEm0zlu-nlf396ISigHurgxUKr_X_V8IaNzQOWr_zgA',  // dedicated roster spreadsheet (separate from Pax Manpower)
   ROSTER_TAB:       'Roster',   // tab name inside the roster spreadsheet
   DATE_TAB_FORMAT:  'ddMMM',    // e.g. 13MAY  — matches BotConfig in Pax Manpower
 
