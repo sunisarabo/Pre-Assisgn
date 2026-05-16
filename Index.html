@@ -857,10 +857,10 @@ function renderGantt(date){
 
   // Helper to build one bar's HTML given a flight
   function barHtml(f){
-    var dep = pt(f.dep_time);
     var sop = getSOP(f.airline);
-    var brief = dep + sop.open - sop.brief;
-    var end   = dep + sop.post;
+    var tlb = computeTL(f);
+    if (!tlb) return '';
+    var brief = tlb.brief, end = tlb.post;
     var s = Math.max(0, brief), e = Math.min(24*60, end);
     var leftPct = (s/(24*60))*100;
     var widthPct = ((e-s)/(24*60))*100;
@@ -983,7 +983,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'auto-shift-v4-2026-05-16';
+var BUILD = 'gantt-fix-autosync-v5-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} }
@@ -1127,6 +1127,29 @@ async function apiPoll(){
     _lsSaveCore(); render();
     toast('🔄 Updated from server');
   } catch(e){ /* transient — keep local */ }
+}
+
+// Auto-refresh flight schedule from the Flight sheet (no button press).
+// Lighter + fault-tolerant: a transient failure does NOT disable the
+// bridge (unlike apiBootstrap). Runs on an interval from init().
+async function apiRefreshFlights(){
+  if (!state._apiOn || state._pushing || state._syncTimer) return;
+  if (document.querySelector('.modal')) return;   // don't disrupt an open picker
+  try {
+    var d = await gsRun('bootstrapData', state.date);
+    if (!d || d.error || !Array.isArray(d.flights) || !d.flights.length) return;
+    var mapped = d.flights.map(function(f,i){ return Object.assign({bay:'',gate:'',aircraft:'',pax:0}, f, {id:i+1}); });
+    if (JSON.stringify(mapped) === JSON.stringify(state.flights)) return;   // no change
+    state.flights = mapped;
+    if (typeof d.canWrite === 'boolean') state.canWrite = d.canWrite;
+    var srv = d.assignments || {}, translated = {};
+    state.flights.forEach(function(f){ if (srv[srvKeyOf(f)]) translated[htmlKeyOf(f)] = srv[srvKeyOf(f)]; });
+    Object.keys(state.assignments).forEach(function(K){ var fk=flightByHtmlKey(K); if (fk && fk.flight_date===state.date) delete state.assignments[K]; });
+    Object.keys(translated).forEach(function(K){ state.assignments[K] = translated[K]; });
+    state._synced = deepCopy(state.assignments);
+    _lsSaveCore(); render();
+    toast('🔄 Flights updated from server');
+  } catch(e){ /* transient — keep local, retry next tick */ }
 }
 
 window.apiSyncNow = apiBootstrap;
@@ -3279,7 +3302,8 @@ function init() {
   // then poll every 10s to pick up other users' edits.
   setTimeout(function(){
     apiBootstrap().then(function(){
-      setInterval(apiPoll, 10000);
+      setInterval(apiPoll, 10000);          // assignments — others' edits
+      setInterval(apiRefreshFlights, 60000); // flight schedule — auto, no button
     });
   }, 300);
 }
