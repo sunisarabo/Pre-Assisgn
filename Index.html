@@ -836,7 +836,7 @@ window.setGanttSort = function(mode){ state.ganttSort = mode; render(); };
 function renderGantt(date){
   var todayFlights = state.flights.filter(function(f){return f.flight_date===date;});
   if (!todayFlights.length) return '';
-  var sortMode = state.ganttSort || 'team';
+  var sortMode = state.ganttSort || 'time-asc';
 
   // Hour markers + grid lines (every 2h)
   var hourLabels = '', gridLines = '';
@@ -877,7 +877,7 @@ function renderGantt(date){
     else if (cov >= 0.5) { styleExtra = 'background:repeating-linear-gradient(45deg,'+col+',' +col+' 6px,'+col+'cc 6px,'+col+'cc 12px);'; statusIcon = '◐'; }
     else if (cov > 0) { styleExtra = 'background:'+col+'40;border:1.5px solid '+col+';color:'+col+';'; statusIcon = '◔'; }
     else { styleExtra = 'background:transparent;border:1.5px dashed '+col+';color:'+col+';'; statusIcon = '○'; }
-    var label = statusIcon + ' ' + f.flight_no + ' ' + f.dep_time;
+    var label = statusIcon + ' ' + (f.airline?f.airline+' ':'') + f.flight_no + ' ' + f.dep_time;
     var tip = f.flight_no + ' · ' + f.airline + ' · ' + f.team + ' · ' + f.dep_time + ' · ' + f.from + '→' + f.to + ' · ' + asn + '/' + sop.total + ' staffed';
     return '<div class="g-bar" style="left:'+leftPct.toFixed(2)+'%;width:'+Math.max(widthPct,1).toFixed(2)+'%;'+styleExtra+'" title="'+esc(tip)+'" onclick="state.team=\''+esc(f.team)+'\';state.view=\'daily\';render()">'+esc(label)+'</div>';
   }
@@ -904,7 +904,7 @@ function renderGantt(date){
     });
     bodyHtml = sorted.map(function(f){
       var dot = '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:'+teamColor(f.team)+';margin-right:5px;vertical-align:0"></span>';
-      var label = dot + '<span class="mono" style="font-size:10px">'+esc(f.dep_time)+'</span> <b style="font-size:10px">'+esc(f.flight_no)+'</b> <span style="color:'+teamColor(f.team)+';font-size:9px;font-weight:700">'+esc(f.team)+'</span>';
+      var label = dot + '<span class="mono" style="font-size:10px">'+esc(f.dep_time)+'</span> <span style="color:'+teamColor(f.team)+';font-size:9px;font-weight:700">'+esc(f.airline)+'</span> <b style="font-size:10px">'+esc(f.flight_no)+'</b>';
       return '<div class="g-row g-stair"><div class="g-lab g-lab-stair">'+label+'</div><div class="g-track">'+gridLines+nowLine+barHtml(f)+'</div></div>';
     }).join('');
   }
@@ -983,7 +983,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'finder-v2-2026-05-16';
+var BUILD = 'gantt-time-v3-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} }
