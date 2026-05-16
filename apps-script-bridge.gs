@@ -35,7 +35,10 @@ var CFG = {
   FLIGHT_TAB:       '',         // empty = first tab of Flight file
   USERS_TAB:        'Users',
   LOGS_TAB:         'Logs',
-  ROSTER_TAB:       'Roster',   // shift roster store (in Pax Manpower file)
+  ROSTER_FILE_ID:   '',         // '' = auto-create a SEPARATE spreadsheet
+                                //      (kept out of the crowded Pax Manpower
+                                //      file); id remembered in ScriptProperties
+  ROSTER_TAB:       'Roster',   // tab name inside the roster spreadsheet
   DATE_TAB_FORMAT:  'ddMMM',    // e.g. 13MAY  — matches BotConfig in Pax Manpower
 
   ASSIGNMENT_HEADERS: ['Date','Team','Flight','FI','Role','Slot','EmpID','EmpName','At','By'],
@@ -227,6 +230,7 @@ function doGet(e) {
     switch (action) {
       case 'ping':        return _json({ok:true, you:_me(), now:new Date().toISOString()});
       case 'whoami':      return _json(_authDiag());
+      case 'rosterfile':  return _json(rosterFileInfo());
       case 'staff':       return _json({staff: pullStaff()});
       case 'flights':     return _json({flights: pullFlights(date)});
       case 'assignments': return _json({assignments: pullAssignments(date)});
@@ -301,11 +305,39 @@ function pollAssignments(date) {
 // Lives in a "Roster" tab of the Pax Manpower file. Lets supervisors
 // plan shifts 1–3 months ahead and have it persisted to the database
 // immediately, shared across all users (not just localStorage).
+// Roster lives in its OWN spreadsheet (not the crowded Pax Manpower file).
+// Resolution order: CFG.ROSTER_FILE_ID → ScriptProperties → create a new
+// one, share it domain-wide (so every aotga.com user can read/write), and
+// remember its id. The created file's URL is exposed via ?action=rosterfile
+// and in whoami so the admin can find it.
+function _rosterFileId() {
+  if (CFG.ROSTER_FILE_ID) return CFG.ROSTER_FILE_ID;
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty('ROSTER_FILE_ID');
+  if (id) return id;
+  var ss = SpreadsheetApp.create('PSA-HKT Roster DB (auto)');
+  id = ss.getId();
+  try {
+    DriveApp.getFileById(id).setSharing(DriveApp.Access.DOMAIN_WITH_LINK, DriveApp.Permission.EDIT);
+  } catch (e) { /* sharing may need manual step — logged below */ }
+  props.setProperty('ROSTER_FILE_ID', id);
+  _log(_me(), 'createRosterFile', id + ' ' + ss.getUrl());
+  return id;
+}
+
+function rosterFileInfo() {
+  var id = _rosterFileId();
+  return { id: id, url: 'https://docs.google.com/spreadsheets/d/' + id + '/edit' };
+}
+
 function _getOrCreateRosterSheet() {
-  var ss = SpreadsheetApp.openById(CFG.MASTER_FILE_ID || CFG.ASSIGNMENT_FILE_ID);
-  var sh = ss.getSheetByName(CFG.ROSTER_TAB);
-  if (!sh) {
-    sh = ss.insertSheet(CFG.ROSTER_TAB);
+  var ss = SpreadsheetApp.openById(_rosterFileId());
+  var sh = ss.getSheetByName(CFG.ROSTER_TAB) || ss.getSheets()[0];
+  if (!sh || sh.getName() !== CFG.ROSTER_TAB) {
+    sh = ss.getSheetByName(CFG.ROSTER_TAB);
+    if (!sh) sh = ss.insertSheet(CFG.ROSTER_TAB);
+  }
+  if (sh.getLastRow() === 0) {
     sh.appendRow(['Key', 'Code', 'At', 'By']);
     sh.setFrozenRows(1);
   }
