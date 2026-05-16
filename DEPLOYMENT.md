@@ -84,13 +84,44 @@ Web App URL เท่านั้น แล้ว bookmark URL นั้นแ�
 
 ---
 
-## 3. การ Update โค้ด
+## 3. Update โค้ดด้วย clasp (แนะนำ — ไม่ต้อง copy-paste)
 
-ทุกครั้งที่แก้โค้ดใน Apps Script:
-1. Save
-2. **Deploy → Manage deployments** → ดินสอ ✏️ (edit icon ของ deployment ที่ใช้อยู่)
-3. **Version:** New version → **Deploy**
-4. **URL เดิมจะใช้ได้ต่อ** (ไม่ต้อง copy URL ใหม่)
+repo มี `.clasp.json` / `appsscript.json` / `.claspignore` ตั้งไว้แล้ว
+clasp จะ push **เฉพาะ 3 ไฟล์**: `apps-script-bridge.gs` (→ server),
+`Index.html` (→ HTML file ชื่อ `Index`), `appsscript.json` (manifest).
+
+### 3.0 ตั้งครั้งเดียว
+1. หา **Script ID**: เปิด Apps Script project → ⚙ **Project Settings** →
+   คัดลอก *Script ID* (หรือจาก URL `.../projects/<SCRIPT_ID>/edit`)
+2. แก้ `.clasp.json` → แทน `PUT_YOUR_SCRIPT_ID_HERE` ด้วย Script ID จริง
+3. บนเครื่องตัวเอง (มี Node):
+   ```
+   npx clasp login            # login Google ครั้งเดียว (เปิด browser)
+   ```
+
+### 3.1 ทุกครั้งที่อัปเดต
+```
+git pull                                  # ดึงโค้ดล่าสุดจาก PR/branch
+npx clasp push -f                          # ดันขึ้น Apps Script (overwrite)
+```
+- ทดสอบทันทีที่ **`<WEB_APP_URL>/dev`** — เสิร์ฟโค้ดล่าสุดที่ push เสมอ
+  (ไม่ต้อง bump version)
+- พร้อมใช้จริงค่อยอัป `/exec`:
+  ```
+  npx clasp deployments                    # ดู deploymentId ที่ใช้อยู่
+  npx clasp deploy -i <deploymentId> -d "update"
+  ```
+  URL `/exec` เดิมใช้ต่อได้ ไม่ต้องแจกใหม่
+
+⚠ `clasp push` จะ **เขียนทับทั้งโปรเจกต์** ด้วย 3 ไฟล์นี้ — ไฟล์ `Code.gs`
+เดิมในโปรเจกต์จะถูกแทนที่ (ไม่เป็นไร โค้ด server อยู่ใน
+`apps-script-bridge.gs` ครบแล้ว) · `appsscript.json` จะทับ manifest เดิม
+→ อาจต้องกด re-authorize รอบแรก (ปกติ)
+
+### 3b. วิธีเดิม (copy-paste ด้วยมือ — ถ้าไม่ใช้ clasp)
+1. แก้ไฟล์ใน Apps Script → Save
+2. **Deploy → Manage deployments** → ✏️ edit → **Version:** New version → **Deploy**
+3. URL เดิมใช้ต่อได้
 
 ⚠ ถ้ากด "New deployment" จะได้ URL ใหม่ → ต้อง update ใน HTML ทั้ง 5+ เครื่อง
 
