@@ -35,6 +35,7 @@ var CFG = {
   FLIGHT_TAB:       '',         // empty = first tab of Flight file
   USERS_TAB:        'Users',
   LOGS_TAB:         'Logs',
+  ROSTER_TAB:       'Roster',   // shift roster store (in Pax Manpower file)
   DATE_TAB_FORMAT:  'ddMMM',    // e.g. 13MAY  — matches BotConfig in Pax Manpower
 
   ASSIGNMENT_HEADERS: ['Date','Team','Flight','FI','Role','Slot','EmpID','EmpName','At','By'],
@@ -287,12 +288,83 @@ function bootstrapData(date) {
     staff:       pullStaff(),
     flights:     pullFlights(date),
     assignments: pullAssignments(date),
+    roster:      pullRoster(),
     teamConfig:  Object.keys(AIRLINE_TO_TEAM).reduce(function(o,k){o[k]=AIRLINE_TO_TEAM[k];return o;},{})
   };
 }
 
 function pollAssignments(date) {
   return { assignments: pullAssignments(date || _todayISO()) };
+}
+
+// ── Roster store (shift codes) — keyed "TEAM-YYYY-MM-DD-EMPID" → code ──
+// Lives in a "Roster" tab of the Pax Manpower file. Lets supervisors
+// plan shifts 1–3 months ahead and have it persisted to the database
+// immediately, shared across all users (not just localStorage).
+function _getOrCreateRosterSheet() {
+  var ss = SpreadsheetApp.openById(CFG.MASTER_FILE_ID || CFG.ASSIGNMENT_FILE_ID);
+  var sh = ss.getSheetByName(CFG.ROSTER_TAB);
+  if (!sh) {
+    sh = ss.insertSheet(CFG.ROSTER_TAB);
+    sh.appendRow(['Key', 'Code', 'At', 'By']);
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function pullRoster() {
+  var sh = _getOrCreateRosterSheet();
+  var values = sh.getDataRange().getValues();
+  if (values.length < 2) return {};
+  var out = {};
+  for (var r = 1; r < values.length; r++) {
+    var key  = String(values[r][0] || '').trim();
+    var code = String(values[r][1] || '').trim();
+    if (key && code) out[key] = code;
+  }
+  return out;
+}
+
+// body: { cells: [ {key, code}, ... ] }  — code '' / null = delete the cell
+function saveRoster(body) {
+  var actor = _me();
+  if (!isAuthorized(actor)) throw new Error('unauthorized: ' + actor + ' (not in Users tab or ALLOWED_WRITERS)');
+  var cells = (body && body.cells) || [];
+  if (!cells.length) return {ok:true, n:0};
+  var lock = LockService.getDocumentLock();
+  if (!lock.tryLock(8000)) throw new Error('busy — another write in progress, retry');
+  try {
+    var sh = _getOrCreateRosterSheet();
+    var values = sh.getDataRange().getValues();
+    var rowByKey = {};
+    for (var r = 1; r < values.length; r++) {
+      var k = String(values[r][0] || '').trim();
+      if (k) rowByKey[k] = r + 1;   // 1-based sheet row
+    }
+    var now = new Date().toISOString();
+    var appendRows = [];
+    var deleteRows = [];
+    cells.forEach(function(c){
+      var key  = String(c.key || '').trim();
+      if (!key) return;
+      var code = c.code == null ? '' : String(c.code).trim();
+      var existing = rowByKey[key];
+      if (code === '') {
+        if (existing) deleteRows.push(existing);
+      } else if (existing) {
+        sh.getRange(existing, 1, 1, 4).setValues([[key, code, now, actor]]);
+      } else {
+        appendRows.push([key, code, now, actor]);
+      }
+    });
+    if (appendRows.length) {
+      sh.getRange(sh.getLastRow() + 1, 1, appendRows.length, 4).setValues(appendRows);
+    }
+    // delete bottom-up so row indices stay valid
+    deleteRows.sort(function(a,b){return b-a;}).forEach(function(rw){ sh.deleteRow(rw); });
+    _log(actor, 'saveRoster', cells.length + ' cells');
+    return {ok:true, n:cells.length, by:actor};
+  } finally { try { lock.releaseLock(); } catch(e){} }
 }
 
 function writeAssignment(body) {

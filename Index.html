@@ -983,10 +983,10 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'auto-skill-ot-v6-2026-05-16';
+var BUILD = 'roster-db-v7-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
-function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} }
+function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
 function lsLoad() { try { var d=JSON.parse(localStorage.getItem(LS_KEY)||'null'); if(!d)return false; if(d.staff&&d.staff.length)state.staff=d.staff; if(d.flights&&d.flights.length)state.flights=d.flights; if(d.assignments)state.assignments=d.assignments; if(d.roster)state.roster=d.roster; if(d.swaps)state.swaps=d.swaps; if(d.dark)state.dark=true; if(d.checkin)state.checkin=d.checkin; if(d.driveSyncUrl)state.driveSyncUrl=d.driveSyncUrl; if(d.driveLastSync)state.driveLastSync=d.driveLastSync; if(d.driveLastCount)state.driveLastCount=d.driveLastCount; return true; } catch(e){return false;} }
 
 /* ══ Apps Script Bridge — write-through via google.script.run ══
@@ -1016,6 +1016,9 @@ state._synced = {};        // last server-confirmed snapshot of assignments
 state._pushing = false;
 state._syncTimer = null;
 state._apiOn = true;       // toggled off if bridge unreachable
+state._syncedRoster = {};  // last server-confirmed snapshot of roster
+state._rosterTimer = null;
+state._rosterPushing = false;
 
 function apiBase(){ var u = (state.driveSyncUrl||'').trim(); return /script\.google\.com\/macros\/.*\/exec/.test(u) ? u.split('?')[0] : API_URL; }
 function flightByHtmlKey(K){ var id = parseInt(String(K).split('-').pop(),10); return state.flights.find(function(f){return f.id===id;}); }
@@ -1053,6 +1056,10 @@ async function apiBootstrap(){
     });
     Object.keys(translated).forEach(function(K){ state.assignments[K] = translated[K]; });
     state._synced = deepCopy(state.assignments);
+    if (d.roster && typeof d.roster === 'object'){
+      state.roster = d.roster;
+      state._syncedRoster = deepCopy(state.roster);
+    }
     ensureSkills();
     _lsSaveCore(); render();
     setApiPill((state.canWrite?'🟢 live · can edit':'🔵 live · read-only'), state.canWrite?'#2e7d32':'#1565c0');
@@ -1067,6 +1074,41 @@ function scheduleApiSync(){
   if (!state._apiOn || !state.canWrite) return;
   if (state._syncTimer) clearTimeout(state._syncTimer);
   state._syncTimer = setTimeout(pushAssignmentDiff, 700);
+}
+
+function scheduleRosterSync(){
+  if (!state._apiOn || !state.canWrite) return;
+  if (state._rosterTimer) clearTimeout(state._rosterTimer);
+  state._rosterTimer = setTimeout(pushRosterDiff, 800);
+}
+
+// Diff state.roster vs last server snapshot → write changed/cleared cells
+// to the Roster DB tab. Runs debounced from lsSave(); deletions send code:''
+async function pushRosterDiff(){
+  state._rosterTimer = null;
+  if (state._rosterPushing || !state._apiOn || !state.canWrite) return;
+  var cells = [];
+  var keys = {};
+  Object.keys(state.roster).forEach(function(k){keys[k]=1;});
+  Object.keys(state._syncedRoster).forEach(function(k){keys[k]=1;});
+  Object.keys(keys).forEach(function(k){
+    var cur = state.roster[k] || '';
+    var prev = state._syncedRoster[k] || '';
+    if (cur !== prev) cells.push({key:k, code:cur});   // cur '' = delete
+  });
+  if (!cells.length) return;
+  state._rosterPushing = true;
+  setApiPill('⏳ saving roster '+cells.length+'…', '#b58900');
+  try {
+    var snapshot = deepCopy(state.roster);
+    var d = await gsRun('saveRoster', {cells:cells});
+    if (d && d.error) throw new Error(d.error);
+    state._syncedRoster = snapshot;
+    setApiPill('🟢 saved · can edit', '#2e7d32');
+  } catch(e){
+    setApiPill('🟠 roster save failed — retry', '#ef6c00');
+    toast('Roster save failed: '+e.message);
+  } finally { state._rosterPushing = false; }
 }
 
 async function apiPost(body){
@@ -1137,7 +1179,16 @@ async function apiRefreshFlights(){
   if (document.querySelector('.modal')) return;   // don't disrupt an open picker
   try {
     var d = await gsRun('bootstrapData', state.date);
-    if (!d || d.error || !Array.isArray(d.flights) || !d.flights.length) return;
+    if (!d || d.error) return;
+    // adopt others' roster edits (skip if we have unsynced local roster edits)
+    if (d.roster && typeof d.roster === 'object' && !state._rosterTimer && !state._rosterPushing
+        && JSON.stringify(d.roster) !== JSON.stringify(state._syncedRoster)){
+      state.roster = d.roster;
+      state._syncedRoster = deepCopy(d.roster);
+      _lsSaveCore(); render();
+      toast('🔄 Roster updated from server');
+    }
+    if (!Array.isArray(d.flights) || !d.flights.length) return;
     var mapped = d.flights.map(function(f,i){ return Object.assign({bay:'',gate:'',aircraft:'',pax:0}, f, {id:i+1}); });
     if (JSON.stringify(mapped) === JSON.stringify(state.flights)) return;   // no change
     state.flights = mapped;
@@ -1311,7 +1362,6 @@ var NAV = [
   {id:'support', label:'Support', icon:'🆘'},
   {id:'gap', label:'Gap Analysis', icon:'🔍'},
   {id:'roster', label:'Monthly Roster', icon:'🗓️'},
-  {id:'checkin', label:'Check-In', icon:'✅'},
   {id:'master', label:'Master Data', icon:'👥'},
   {id:'reports', label:'Reports', icon:'📈'},
   {id:'sources', label:'Data Sources', icon:'🔌'},
@@ -1370,6 +1420,16 @@ window.setDept = function(d){
   render();
 };
 
+// Change the working date and pull THAT date's flights+assignments from
+// the DB — so assignments 3 days / 1 week ahead (and roster 1–3 months
+// ahead) load live, not just whatever is in the local cache.
+window.setDate = function(v){
+  if (!v) return;
+  state.date = v;
+  render();
+  if (state._apiOn) apiBootstrap();
+};
+
 /* Filter staff by current department */
 function inDept(staffOrTeam){
   if (state.dept === 'ALL') return true;
@@ -1393,9 +1453,9 @@ function renderView() {
     reports: renderReports,
     sources: renderSources,
     users: renderUsers,
-    codes: renderCodes,
-    checkin: renderCheckIn
+    codes: renderCodes
   };
+  if (state.view === 'checkin') state.view = 'dashboard';   // Check-In removed
   return (fns[state.view] || renderDashboard)();
 }
 
@@ -1444,7 +1504,7 @@ function renderDashboard() {
   return `
     <div class="phdr">
       <div><h2>📊 Dashboard</h2><div class="sub">Overview · ${esc(date)}</div></div>
-      <div><input type="date" class="input" value="${date}" onchange="state.date=this.value;render();" style="width:auto"></div>
+      <div><input type="date" class="input" value="${date}" onchange="setDate(this.value);" style="width:auto"></div>
     </div>
     <div class="kpi">
       <div class="kpi-card"><div class="lbl">Active Staff</div><div class="val">${active.length}</div><div class="sub">SUP ${byPos.SUP} · SNR ${byPos.SNR} · PSA ${byPos.PSA}</div></div>
@@ -1517,7 +1577,7 @@ function renderDaily() {
           <option value="ALL"${team==='ALL'?' selected':''}>All Teams</option>
           ${deptTeams(state.dept).map(function(t){return '<option value="'+t+'"'+(team===t?' selected':'')+'>'+t+'</option>';}).join('')}
         </select>
-        <input type="date" class="input" value="${date}" onchange="state.date=this.value;render();" style="width:auto">
+        <input type="date" class="input" value="${date}" onchange="setDate(this.value);" style="width:auto">
         ${mode==='day' ? '<button class="btn btn-primary btn-sm" onclick="autoAssignAll()">⚡ Auto Assign</button><button class="btn btn-secondary btn-sm" onclick="clearDay()">Clear</button>' : ''}
       </div>
     </div>`;
@@ -1539,7 +1599,7 @@ function renderDaily() {
     if (datesList.length){
       emptyHtml += '<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);font-size:11px;color:var(--sub)">'+
         'มีข้อมูล '+datesList.length+' วัน — กระโดดไปดู:&nbsp; '+
-        datesList.slice(0,7).map(function(d){return '<a onclick="state.date=\''+d+'\';render()" style="color:var(--brand);cursor:pointer;text-decoration:underline;margin-right:8px">'+esc(d)+'</a>';}).join('')+
+        datesList.slice(0,7).map(function(d){return '<a onclick="setDate(\''+d+'\')" style="color:var(--brand);cursor:pointer;text-decoration:underline;margin-right:8px">'+esc(d)+'</a>';}).join('')+
         (datesList.length>7?' · +'+(datesList.length-7)+' more':'')+
       '</div>';
     }
@@ -1578,7 +1638,7 @@ function renderDaily() {
             Object.keys(fa).forEach(function(r){asn+=(fa[r]||[]).filter(function(x){return x;}).length;});
             var c = teamColor(f.team);
             var bg = asn>=sop.total ? c : asn>0 ? c+'80' : c+'30';
-            return '<span class="mono" style="font-size:10px;padding:2px 6px;border-radius:3px;background:'+bg+';color:'+(asn>=sop.total?'white':c)+';border:1px solid '+c+'" title="'+esc(f.flight_no+' '+f.dep_time+' '+f.team+' '+asn+'/'+sop.total)+'" onclick="state.date=\''+iso+'\';state.dailyView=\'day\';render()">'+esc(f.dep_time)+' '+esc(f.flight_no)+'</span>';
+            return '<span class="mono" style="font-size:10px;padding:2px 6px;border-radius:3px;background:'+bg+';color:'+(asn>=sop.total?'white':c)+';border:1px solid '+c+'" title="'+esc(f.flight_no+' '+f.dep_time+' '+f.team+' '+asn+'/'+sop.total)+'" onclick="state.dailyView=\'day\';setDate(\''+iso+'\')">'+esc(f.dep_time)+' '+esc(f.flight_no)+'</span>';
           }).join('')+'</div>')+
         '</div>';
     });
@@ -1601,7 +1661,7 @@ function renderDaily() {
       var isToday = iso === isoDate(new Date());
       var isSelected = iso === date;
       var isSun = new Date(y,m,dy).getDay()===0;
-      cells += '<div class="m-cell '+cls+(isToday?' m-today':'')+(isSelected?' m-sel':'')+(isSun?' m-sun':'')+'" onclick="state.date=\''+iso+'\';state.dailyView=\'day\';render()">'+
+      cells += '<div class="m-cell '+cls+(isToday?' m-today':'')+(isSelected?' m-sel':'')+(isSun?' m-sun':'')+'" onclick="state.dailyView=\'day\';setDate(\''+iso+'\')">'+
         '<div class="m-d">'+dy+'</div>'+
         (dotCount?'<div class="m-c">'+dotCount+' flights</div>':'')+
       '</div>';
@@ -1962,7 +2022,7 @@ function renderTeamAssign() {
         <select class="select" onchange="state.team=this.value;render();" style="width:auto">
           ${deptTeams(state.dept).map(function(t){return '<option value="'+t+'"'+(team===t?' selected':'')+'>'+t+'</option>';}).join('')}
         </select>
-        <input type="date" class="input" value="${date}" onchange="state.date=this.value;render();" style="width:auto">
+        <input type="date" class="input" value="${date}" onchange="setDate(this.value);" style="width:auto">
         <button class="btn btn-primary btn-sm" onclick="autoAssignAll()">⚡ Auto Assign</button>
         <button class="btn btn-secondary btn-sm" onclick="window.print()">🖨 Print</button>
       </div>
@@ -2035,7 +2095,7 @@ function renderReport() {
           <option value="ALL">All teams</option>
           ${deptTeams(state.dept).map(function(t){return '<option value="'+t+'"'+(team===t?' selected':'')+'>'+t+'</option>';}).join('')}
         </select>
-        <input type="date" class="input" value="${date}" onchange="state.date=this.value;render();" style="width:auto;margin:0 8px">
+        <input type="date" class="input" value="${date}" onchange="setDate(this.value);" style="width:auto;margin:0 8px">
         <button class="btn btn-primary btn-sm" onclick="window.print()">🖨 Print / Save as PDF</button>
       </div>
     </div>
@@ -2088,7 +2148,7 @@ function renderSupport(){
     .sort(function(a,b){return (pt(a.dep_time)||0)-(pt(b.dep_time)||0);});
   var head = '<div class="phdr"><div><h2>🆘 Cross-team Support Finder</h2><div class="sub">'+esc(date)+
     ' · หาคนจากทีมอื่นมาช่วยเที่ยวบินที่ขาดคน · <span style="opacity:.6">build '+BUILD+'</span></div></div>'+
-    '<div><input type="date" class="input" value="'+date+'" onchange="state.date=this.value;render();" style="width:auto">'+
+    '<div><input type="date" class="input" value="'+date+'" onchange="setDate(this.value);" style="width:auto">'+
     '<select class="select" style="width:auto;margin-left:8px" onchange="state.supportFid=this.value?parseInt(this.value):null;render();">'+
       '<option value="">— เลือกเที่ยวบิน —</option>'+
       dayFlights.map(function(f){
@@ -2434,7 +2494,7 @@ function renderReports() {
     <div class="phdr">
       <div><h2>📈 Reports</h2><div class="sub">Working hours · OT · attendance · coverage — ${monthLabel}</div></div>
       <div style="display:flex;gap:8px">
-        <input type="date" class="input" value="${state.date}" onchange="state.date=this.value;render();" style="width:auto">
+        <input type="date" class="input" value="${state.date}" onchange="setDate(this.value);" style="width:auto">
         <button class="btn btn-primary btn-sm" onclick="exportReportCSV()">📥 Export CSV</button>
         <button class="btn btn-secondary btn-sm" onclick="window.print()">🖨 Print</button>
       </div>
@@ -3227,7 +3287,7 @@ function renderCheckIn(){
           <option value="ALL"${team==='ALL'?' selected':''}>All Teams</option>
           ${deptTeams(state.dept).map(function(t){return '<option value="'+t+'"'+(team===t?' selected':'')+'>'+t+'</option>';}).join('')}
         </select>
-        <input type="date" class="input" value="${date}" onchange="state.date=this.value;render();" style="width:auto">
+        <input type="date" class="input" value="${date}" onchange="setDate(this.value);" style="width:auto">
       </div>
     </div>
     <div class="kpi" style="margin-bottom:12px">
