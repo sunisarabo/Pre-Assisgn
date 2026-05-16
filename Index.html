@@ -435,10 +435,15 @@ var SLA = {
 /* Aliases for backward-compat (old code paths used SOP) */
 var SOP = SLA;
 
-/* OPEN ASSIGNMENT MODE — supervisor picks codes & staff freely.
-   ROLE_GROUP kept empty intentionally: no auto position-role matching enforced.
-   Supervisors decide on the floor based on real-time conditions. */
-var ROLE_GROUP = {};
+/* STAGED ASSIGNMENT — fill control roles before counter/gate agents, the
+   way the human planner does it on the real daily sheets: pick the duty
+   supervisor first, then flight-control / gate-control / gate-monitor
+   (SNR-tier), then open the counter / arrival / gate-agent pool. Keyed by
+   raw SLA role code (codes carry no digits). Unlisted → OPEN_AGT. */
+var ROLE_GROUP = {
+  'SUP':'SUP_ONLY', 'SOD':'SUP_ONLY',
+  'FC':'SNR_PLUS', 'CF':'SNR_PLUS', 'GC':'SNR_PLUS', 'GM':'SNR_PLUS'
+};
 
 /* ── Position → Role eligibility + priority (shared with server .gs) ──
    Positions in this dataset are normalized to SUP / SNR / PSA only.
@@ -983,7 +988,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'srv-shiftgate-v10-2026-05-16';
+var BUILD = 'staged-pass-v11-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }

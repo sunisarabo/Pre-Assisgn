@@ -745,9 +745,12 @@ function autoAssignDay(body, actor) {
       (existing[r]||[]).forEach(function(sid){if(sid)usedThisFlight[sid]=true;});
     });
 
-    // ── Role priority: ALL(SUP) → CI → ARR → GATE  (covers critical roles first)
+    // ── Role priority: staged group (SUP → SNR control → open pool),
+    //    then area ALL → CI → ARR → GATE within a group.
     var areaPriority = {ALL:0, CI:1, ARR:2, GATE:3};
     var sortedRoles = sla.roles.slice().sort(function(a,b){
+      var ga = roleGroupRank(a[2]), gb = roleGroupRank(b[2]);
+      if (ga !== gb) return ga - gb;
       return (areaPriority[a[3]]||9) - (areaPriority[b[3]]||9);
     });
 
@@ -814,6 +817,18 @@ var AR_RULES = {
 };
 function arBaseCode(code){ return String(code||'').replace(/\d+$/,'').toUpperCase(); }
 function arRoleOrder(code){ return AR_RULES[arBaseCode(code)] || AR_RULES.DEFAULT; }
+
+// Staged fill order (mirrors Index.html ROLE_GROUP): the human planner
+// fills the duty supervisor first, then SNR control (FC/CF/GC/GM), then
+// the open counter/arrival/gate-agent pool. Lower rank = filled earlier.
+var ROLE_GROUP = {
+  'SUP':'SUP_ONLY', 'SOD':'SUP_ONLY',
+  'FC':'SNR_PLUS', 'CF':'SNR_PLUS', 'GC':'SNR_PLUS', 'GM':'SNR_PLUS'
+};
+function roleGroupRank(jobCode){
+  var g = ROLE_GROUP[arBaseCode(jobCode)];
+  return g === 'SUP_ONLY' ? 0 : g === 'SNR_PLUS' ? 1 : 2;
+}
 
 // Pick best candidate for a role at a team — try home, then cross-team
 function pickCandidate(pool, team, jobCode, brief, post, usedThisFlight, busy, roster, iso) {
