@@ -445,6 +445,12 @@ var ROLE_GROUP = {
   'FC':'SNR_PLUS', 'CF':'SNR_PLUS', 'GC':'SNR_PLUS', 'GM':'SNR_PLUS'
 };
 
+/* Base shift is 8–12h; the planner can add OT before the shift starts or
+   after it ends as needed. Eligibility (not pay) widens the shift window
+   by this cap on each side so an 08–18 person can still take a flight
+   that briefs at 06:30 or posts at 20:00. Capped to stay within reason. */
+var OT_EXT_MIN = 240;
+
 /* ── Position → Role eligibility + priority (shared with server .gs) ──
    Positions in this dataset are normalized to SUP / SNR / PSA only.
    Array order = assignment priority (earlier = picked first).
@@ -988,7 +994,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'adaptive-ctg-gate-v12-2026-05-16';
+var BUILD = 'ctg-normal-otext-v13-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
@@ -1256,13 +1262,16 @@ function solveDay(team, date) {
   var asn = []; var viol = [];
   function isBusy(id, s, e){var w=busy[id]||[];return w.some(function(x){return s<x.end&&e>x.start;});}
   function lock(id,s,e){if(!busy[id])busy[id]=[];busy[id].push({start:s,end:e});}
-  // Staff must be on a WORK shift that day that covers the flight window
-  // (OFF / leave / no-shift are excluded). covers fully OR overlaps ≥60min.
+  // Staff must be on a WORK shift that day (OFF / leave / no-shift are
+  // excluded). The window is widened by OT_EXT_MIN on each side because
+  // OT can be added before the shift starts or after it ends. Covers
+  // fully OR overlaps ≥60min of the OT-extended window.
   function shiftOK(s, brief, end){
     var sw = arShiftWindow(s.i, s.t, date);
     if (!sw) return false;
-    if (sw.s<=brief && sw.e>=end) return true;
-    return (Math.min(sw.e,end) - Math.max(sw.s,brief)) >= 60;
+    var es = sw.s - OT_EXT_MIN, ee = sw.e + OT_EXT_MIN;
+    if (es<=brief && ee>=end) return true;
+    return (Math.min(ee,end) - Math.max(es,brief)) >= 60;
   }
   // Weekly-OT lookup (memoized) — used to balance load so the engine
   // prefers staff with the LEAST OT this month (keeps people ≤36h/wk).
@@ -1311,15 +1320,35 @@ function solveDay(team, date) {
     var tl = computeTL(f); if (!tl) return;
     var key = f.team+'-'+date+'-'+f.id;
     var used = {};
+    // Drop stale assignments on staff who are OFF / on leave / not on a
+    // shift covering this flight, then let the engine re-fill the freed
+    // slots with valid people. Guard: only when roster data for this
+    // team-date is actually loaded, so a failed roster fetch never wipes
+    // the sheet (it would otherwise look like everyone is OFF).
+    var rosterHasData = Object.keys(state.roster).some(function(rk){
+      return rk.indexOf(f.team+'-'+date+'-')===0;
+    });
+    if (rosterHasData && state.assignments[key]) {
+      Object.keys(state.assignments[key]).forEach(function(rc){
+        var keep = (state.assignments[key][rc]||[]).filter(function(sid){
+          if (!sid) return false;
+          var st = findStaff(sid);
+          return st && st.active && shiftOK(st, tl.brief, tl.post);
+        });
+        if (keep.length) state.assignments[key][rc] = keep;
+        else delete state.assignments[key][rc];
+      });
+    }
     var existing = state.assignments[key] || {};
     Object.keys(existing).forEach(function(r){(existing[r]||[]).forEach(function(s){if(s){used[s]=true;lock(s,tl.brief,tl.post);}});});
     // Resolve role code — for new SLA (4-tuple) use index 2; for old (2-tuple) use index 0
     function roleCode(r){return r.length>=3 ? r[2] : r[0];}
     function roleKey(r){return roleCode(r);}   // store assignment under jobCode
-    // Adaptive CT/G ↔ GATE: gate is real work. Own-team fresh staff first;
-    // when the team is out, a person already on a CT/G slot this flight
-    // also works the gate (CT/G dual); cross-team is last. Full team →
-    // separate CT and G; thin team → CT/G dual; very thin → borrow.
+    // CT/G is the normal model: a check-in person continues to the gate,
+    // so a gate slot is filled FIRST by a CT/G holder on this flight
+    // (dual). Only if every CT/G person is already doubled do we use a
+    // fresh own-team gate agent, then a cross-team one. Enough CT/G
+    // people → gate fully covered by them ("all CT/G").
     var hasCTG = _hasCTG(sla);
     var gateDoubled = {};
     function pickGateDouble(){
@@ -1348,8 +1377,9 @@ function solveDay(team, date) {
         for (var i=0;i<need;i++){
           var c = null, dual = false;
           if (hasCTG && _isGateCode(code)) {
-            c = find(code, f.team, tl.brief, tl.post, used, f.airline, 'home');
-            if (!c){ var dbl = pickGateDouble(); if (dbl){ c = dbl; dual = true; } }
+            var dbl = pickGateDouble();
+            if (dbl){ c = dbl; dual = true; }
+            if (!c) c = find(code, f.team, tl.brief, tl.post, used, f.airline, 'home');
             if (!c) c = find(code, f.team, tl.brief, tl.post, used, f.airline, 'cross');
           } else {
             c = find(code, f.team, tl.brief, tl.post, used, f.airline);

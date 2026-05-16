@@ -160,12 +160,15 @@ function _shiftWindow(roster, team, iso, empId){
   if (so <= si) so += 1440;            // overnight shift
   return {s:si, e:so, hrs:info.hrs};
 }
-// Shift covers a flight window if it fully spans [brief,post] OR overlaps
-// it by >= 60 min (same rule as client shiftOK).
+// Base shift is 8–12h; OT can be added before the shift starts or after
+// it ends, so the window is widened by OT_EXT_MIN on each side for
+// eligibility (mirrors client shiftOK). Covers fully OR overlaps ≥60min.
+var OT_EXT_MIN = 240;
 function _shiftCovers(sw, brief, post){
   if (!sw) return false;
-  if (sw.s <= brief && sw.e >= post) return true;
-  return (Math.min(sw.e,post) - Math.max(sw.s,brief)) >= 60;
+  var es = sw.s - OT_EXT_MIN, ee = sw.e + OT_EXT_MIN;
+  if (es <= brief && ee >= post) return true;
+  return (Math.min(ee,post) - Math.max(es,brief)) >= 60;
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -779,8 +782,12 @@ function autoAssignDay(body, actor) {
       for (var slot = have; slot < count; slot++) {
         var cand = null, dual = false;
         if (hasCTG && _isGateCode(jobCode)) {
-          cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso, 'home');
-          if (!cand) { var dbl = pickGateDouble(); if (dbl) { cand = dbl; dual = true; } }
+          // CT/G is the normal model: a check-in person continues to the
+          // gate, so fill gate from a CT/G holder first, then fresh own
+          // team, then cross-team.
+          var dbl = pickGateDouble();
+          if (dbl) { cand = dbl; dual = true; }
+          if (!cand) cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso, 'home');
           if (!cand) cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso, 'cross');
         } else {
           cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso);
