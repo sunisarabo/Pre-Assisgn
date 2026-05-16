@@ -983,6 +983,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
+var BUILD = 'finder-v2-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} }
@@ -2032,7 +2033,7 @@ function renderSupport(){
     .filter(function(f){return f.flight_date===date && inDept(f.team);})
     .sort(function(a,b){return (pt(a.dep_time)||0)-(pt(b.dep_time)||0);});
   var head = '<div class="phdr"><div><h2>🆘 Cross-team Support Finder</h2><div class="sub">'+esc(date)+
-    ' · หาคนจากทีมอื่นมาช่วยเที่ยวบินที่ขาดคน</div></div>'+
+    ' · หาคนจากทีมอื่นมาช่วยเที่ยวบินที่ขาดคน · <span style="opacity:.6">build '+BUILD+'</span></div></div>'+
     '<div><input type="date" class="input" value="'+date+'" onchange="state.date=this.value;render();" style="width:auto">'+
     '<select class="select" style="width:auto;margin-left:8px" onchange="state.supportFid=this.value?parseInt(this.value):null;render();">'+
       '<option value="">— เลือกเที่ยวบิน —</option>'+
