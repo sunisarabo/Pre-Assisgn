@@ -149,6 +149,20 @@ function _lookupShift(code){
   if (s) return {kind:'WORK', in:s.i, out:s.o, hrs:s.h};
   var sp = SHIFT_DB.specials[code];
   if (sp) return {kind:sp.t, in:null, out:null, hrs:0};
+  // Time-range / word schedules (LL dept, manual files): "1000-1900",
+  // "05-14", OFF/VAC/SICK. Mirrors client lookupShift.
+  var up = String(code).trim().toUpperCase();
+  if (/^(OFF|DAYOFF|DO|X)$/.test(up)) return {kind:'OFF', in:null, out:null, hrs:0};
+  if (/^(VAC|VACATION|SICK|SICKED|SL|BL|AL|LEAVE|MATERNITY|ML)$/.test(up)) return {kind:'LEAVE', in:null, out:null, hrs:0};
+  var rng = up.match(/^(\d{1,2})(\d{2})?\s*[-–]\s*(\d{1,2})(\d{2})?$/);
+  if (rng){
+    var ih=+rng[1], im=rng[2]!=null?+rng[2]:0, oh=+rng[3], om=rng[4]!=null?+rng[4]:0;
+    if (ih<=24 && oh<=24 && im<60 && om<60){
+      var dur=(oh*60+om)-(ih*60+im); if (dur<=0) dur+=1440;
+      function p2x(n){return (n<10?'0':'')+n;}
+      return {kind:'WORK', in:p2x(ih%24)+':'+p2x(im), out:p2x(oh%24)+':'+p2x(om), hrs:Math.round(dur/60*10)/10};
+    }
+  }
   return {kind:'UNKNOWN', in:null, out:null, hrs:0};
 }
 // Returns {s,e} in minutes-from-midnight (e may exceed 1440 for overnight),

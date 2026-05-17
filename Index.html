@@ -657,6 +657,28 @@ function lookupShift(code){
       label: sp.l
     };
   }
+  // Real rosters (LL dept, the manual passenger files) write the schedule
+  // as a time range "HHMM-HHMM" / "HH-HH" (e.g. 1000-1900, 05-14) or a
+  // word (OFF/VAC/SICK). Parse those too so the engine sees a real shift.
+  var raw = String(code).trim();
+  var up = raw.toUpperCase();
+  if (/^(OFF|DAYOFF|DO|X)$/.test(up))
+    return {kind:'OFF', in:null, out:null, hrs:0, isOT:false, isOff:true, isXxOt:false, isLeave:false, label:'Off'};
+  if (/^(VAC|VACATION|SICK|SICKED|SL|BL|AL|LEAVE|MATERNITY|ML)$/.test(up))
+    return {kind:'LEAVE', in:null, out:null, hrs:0, isOT:false, isOff:false, isXxOt:false, isLeave:true, label:up};
+  var rng = up.match(/^(\d{1,2})(\d{2})?\s*[-–]\s*(\d{1,2})(\d{2})?$/);
+  if (rng){
+    var ih = +rng[1], im = rng[2]!=null ? +rng[2] : 0;
+    var oh = +rng[3], om = rng[4]!=null ? +rng[4] : 0;
+    if (ih<=24 && oh<=24 && im<60 && om<60){
+      var smin = ih*60+im, emin = oh*60+om;
+      var dur = emin - smin; if (dur <= 0) dur += 1440;   // overnight
+      var hrs = Math.round(dur/60*10)/10;
+      function p2x(n){return (n<10?'0':'')+n;}
+      var iS = p2x(ih%24)+':'+p2x(im), oS = p2x(oh%24)+':'+p2x(om);
+      return {kind:'WORK', in:iS, out:oS, hrs:hrs, isOT:hrs>8, isOff:false, isXxOt:false, isLeave:false, label:raw+' ('+hrs+'h)'};
+    }
+  }
   return {kind:'UNKNOWN', isOff:false, isXxOt:false, isLeave:false, label:code};
 }
 
@@ -994,7 +1016,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'roster-edit-tools-v21-2026-05-16';
+var BUILD = 'timerange-shift-v22-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
