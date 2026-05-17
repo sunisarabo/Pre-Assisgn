@@ -1092,7 +1092,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'rolebook-v2-official-v28-2026-05-16';
+var BUILD = 'rolepicker-otload-v29-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
@@ -1553,6 +1553,7 @@ var NAV = [
   {id:'support', label:'Support', icon:'🆘'},
   {id:'gap', label:'Gap Analysis', icon:'🔍'},
   {id:'roster', label:'Monthly Roster', icon:'🗓️'},
+  {id:'otload', label:'OT Load', icon:'⚡'},
   {id:'master', label:'Master Data', icon:'👥'},
   {id:'reports', label:'Reports', icon:'📈'},
   {id:'sources', label:'Data Sources', icon:'🔌'},
@@ -1634,6 +1635,7 @@ window.toggleLang = function(){state.lang=state.lang==='EN'?'TH':'EN';render();}
 function renderView() {
   var fns = {
     dashboard: renderDashboard,
+    otload: renderOTLoad,
     daily: renderDaily,
     team: renderTeamAssign,
     report: renderReport,
@@ -1745,6 +1747,55 @@ function renderDashboard() {
 
 /* ── Daily Ops — DAY / WEEK / MONTH view toggle ─── */
 window.setDailyView = function(mode){state.dailyView = mode; render();};
+
+/* ── OT Load — OT hours per person per day, per team (spec §5.2) ─── */
+function renderOTLoad(){
+  var dd = new Date(state.date), y = dd.getFullYear(), m = dd.getMonth();
+  var days = new Date(y, m+1, 0).getDate();
+  var monLabel = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][m]+' '+y;
+  var teams = deptTeams(state.dept).filter(function(t){return t!=='ALL';});
+  var rows = [];
+  teams.forEach(function(team){
+    var staff = getStaffByTeam(team);
+    if (!staff.length) return;
+    var ot = 0;
+    staff.forEach(function(s){
+      for (var d=1; d<=days; d++){
+        var iso = y+'-'+p2(m+1)+'-'+p2(d), kk = team+'-'+iso+'-'+s.i;
+        var info = lookupShift(state.roster[kk]);
+        if (info && info.kind==='WORK' && info.hrs>8) ot += (info.hrs-8);
+        var ob = parseFloat(state.roster[kk+'|OTB']); if (!isNaN(ob)) ot += Math.max(0,ob);
+        var oa = parseFloat(state.roster[kk+'|OTA']); if (!isNaN(oa)) ot += Math.max(0,oa);
+      }
+    });
+    var perDay = ot / (staff.length * days);
+    rows.push({team:team, staff:staff.length, ot:Math.round(ot), perDay:perDay});
+  });
+  rows.sort(function(a,b){return b.perDay-a.perDay;});
+  function band(v){ return v>=6?{c:'#E24B4A',l:'วิกฤต ≥6'}:v>=2.5?{c:'#EF9F27',l:'สูง ≥2.5'}:v>=1.5?{c:'#FAC775',l:'กลาง 1.5-2.5'}:{c:'#9FE1CB',l:'ต่ำ <1.5'}; }
+  var maxPd = Math.max(0.1, rows.reduce(function(a,r){return Math.max(a,r.perDay);},0));
+  var totOT = rows.reduce(function(a,r){return a+r.ot;},0);
+  var crit = rows.filter(function(r){return r.perDay>=6;}).length;
+  var head = '<div class="phdr"><div><h2>⚡ OT Load — ชม. OT ต่อคนต่อวัน</h2>'+
+    '<div class="sub">'+esc(monLabel)+' · '+(state.dept==='ALL'?'ทุกแผนก':esc(DEPT_LABELS[state.dept]))+
+    ' · รวม OT '+totOT.toLocaleString()+' ชม · '+(crit?('<span style="color:#E24B4A;font-weight:700">'+crit+' ทีมวิกฤต</span>'):'ไม่มีทีมวิกฤต')+'</div></div>'+
+    '<div><input type="date" class="input" value="'+state.date+'" onchange="setDate(this.value)" style="width:auto"></div></div>';
+  if (!rows.length) return head+'<div class="card"><div class="empty"><div class="ico">⚡</div><div>ไม่มีข้อมูล roster เดือนนี้ — Import/Auto Fill ก่อน</div></div></div>';
+  var bars = rows.map(function(r){
+    var bd = band(r.perDay), w = Math.max(2, r.perDay/maxPd*100);
+    return '<div style="display:flex;align-items:center;gap:10px;margin:6px 0">'+
+      '<div style="width:120px;font-size:12px;font-weight:700;text-align:right">'+esc(r.team)+' <span style="color:var(--sub);font-weight:400">('+r.staff+')</span></div>'+
+      '<div style="flex:1;background:var(--bg2);border-radius:4px;height:22px;position:relative">'+
+        '<div style="width:'+w+'%;background:'+bd.c+';height:100%;border-radius:4px;min-width:2px"></div>'+
+        '<span style="position:absolute;left:8px;top:0;line-height:22px;font-size:11px;font-weight:700;color:#1a2b42">'+r.perDay.toFixed(2)+' ชม · OT รวม '+r.ot.toLocaleString()+'</span>'+
+      '</div></div>';
+  }).join('');
+  var legend = '<div style="display:flex;flex-wrap:wrap;gap:14px;margin-top:14px;font-size:11px;color:var(--sub)">'+
+    [['#E24B4A','วิกฤต ≥6'],['#EF9F27','สูง ≥2.5'],['#FAC775','กลาง 1.5-2.5'],['#9FE1CB','ต่ำ <1.5']].map(function(x){
+      return '<span style="display:flex;align-items:center;gap:4px"><span style="width:10px;height:10px;border-radius:2px;background:'+x[0]+'"></span>'+x[1]+'</span>';
+    }).join('')+'</div>';
+  return head+'<div class="card"><div style="font-size:12px;color:var(--sub);margin-bottom:10px">บาร์ยาว = แต่ละคนทำ OT มากต่อวัน (OT จากกะ >8 ชม. + OT ก่อน/หลังที่บันทึก ÷ จำนวนคน × วันในเดือน)</div>'+bars+legend+'</div>';
+}
 
 function renderDaily() {
   var team = state.team, date = state.date;
@@ -2044,14 +2095,41 @@ window.addRoleToPerson = function(k, sid){
         '<button class="btn btn-secondary btn-sm" onclick="removePersonFromFlight(\''+k+'\',\''+sid+'\')" style="margin-left:auto;color:#dc2626">❌ Remove from flight</button>'+
       '</div>'+
 
-      // Add new code section
-      '<div class="ed-label">+ เพิ่ม code (คลิกเพื่อ toggle):</div>'+
-      '<input class="input" id="roleSearch" placeholder="🔍 Search code..." style="margin-bottom:8px" oninput="document.querySelectorAll(\'.rb\').forEach(function(b){b.style.display=b.dataset.q.indexOf(this.value.toLowerCase())>=0?\'\':\'none\';},this)">'+
-      '<div style="overflow-y:auto;flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding-right:4px">'+
-        allCodes.map(function(c){
-          var have = (fa[c]||[]).indexOf(sid) >= 0;
-          return '<button class="rb btn '+(have?'btn-primary':'btn-secondary')+' btn-sm" data-q="'+esc(c.toLowerCase())+'" onclick="toggleRole(\''+k+'\',\''+sid+'\',\''+esc(c)+'\');this.classList.toggle(\'btn-primary\');this.classList.toggle(\'btn-secondary\');this.innerHTML=this.classList.contains(\'btn-primary\')?(\'✓ \'+\''+esc(c).replace(/'/g,"\\'")+'\'):'+'\''+esc(c).replace(/'/g,"\\'")+'\'" style="text-align:left;font-family:var(--mono);font-weight:700">'+(have?'✓ ':'')+esc(c)+'</button>';
-        }).join('')+
+      // Add new code section — official v2 picker, categorized + search
+      '<div class="ed-label">+ เพิ่ม code (คลิกเพื่อ toggle · เลือกได้หลายอัน):</div>'+
+      '<input class="input" id="roleSearch" placeholder="🔍 ค้น code / ความหมาย (เช่น Y, gate, premium)" style="margin-bottom:8px" oninput="rpFilter(this.value)">'+
+      '<div id="rpGrid" data-k="'+esc(k)+'" data-sid="'+esc(String(sid))+'" style="overflow-y:auto;flex:1;padding-right:4px">'+
+        (function(){
+          function rbtn(c){
+            var nr = normRole(c), st = nr.style||{};
+            var have = (fa[c]||[]).indexOf(sid) >= 0;
+            var bk = ROLE_BOOK.filter(function(x){return x.c===c;})[0]||{};
+            var q = (c+' '+(bk.e||'')+' '+(bk.th||'')+' '+nr.cat).toLowerCase();
+            var bg = st.b||'#0a2540', fg = st.t||'#fff', bd = st.d||'#ccc';
+            var sty = 'padding:5px 6px;border-radius:5px;font-size:11px;cursor:pointer;width:100%;'+
+              'text-align:left;font-weight:700;border:1px solid '+bd+';'+
+              (have?('background:'+bg+';color:'+fg+';outline:2px solid '+fg) : ('background:#fff;color:'+(st.t||'#333')));
+            return '<button class="rb" data-q="'+esc(q)+'" data-code="'+esc(c)+'" data-on="'+(have?'1':'0')+
+              '" data-bg="'+esc(bg)+'" data-fg="'+esc(fg)+'" data-off="'+esc(st.t||'#333')+
+              '" title="'+esc((bk.e||c)+' · '+(bk.th||''))+'" onclick="rpToggle(this)" style="'+sty+'">'+esc(c)+'</button>';
+          }
+          var rec = (function(){try{var d=JSON.parse(localStorage.getItem('rp_recent')||'{}');return (d.day===state.date?d.codes:[])||[];}catch(e){return [];}})()
+            .filter(function(c){return ROLE_BOOK.some(function(x){return x.c===c;});});
+          var out = '';
+          if (rec.length){
+            out += '<div class="rp-cat" style="font-size:10px;font-weight:700;color:var(--sub);text-transform:uppercase;margin:6px 0 3px">⏱ Recent today</div>'+
+              '<div class="rp-row" style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:6px">'+rec.map(rbtn).join('')+'</div>';
+          }
+          var cats=['Counter — Premium','Counter — Digital','Counter — Economy','Gate','Arrival','Flow Control','Escort','Service','Crew Handling','Baggage','Admin','Coordination','Training'];
+          cats.forEach(function(cat){
+            var g = ROLE_BOOK.filter(function(x){return x.cat===cat;});
+            if (!g.length) return;
+            var cs = ROLE_CAT_STYLE[cat]||{};
+            out += '<div class="rp-cat" style="font-size:10px;font-weight:700;color:'+(cs.t||'#333')+';background:'+(cs.b||'#eee')+';padding:3px 6px;border-radius:4px;margin:8px 0 4px">'+esc(cat)+'</div>'+
+              '<div class="rp-row" style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px">'+g.map(function(x){return rbtn(x.c);}).join('')+'</div>';
+          });
+          return out;
+        })()+
       '</div>'+
       '<div style="display:flex;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">'+
         '<span style="font-size:11px;color:var(--sub);align-self:center">💡 1 คนทำได้หลาย code ในไฟลท์เดียว</span>'+
@@ -2070,6 +2148,40 @@ window.toggleRole = function(k, sid, c){
   else state.assignments[k][c] = state.assignments[k][c].filter(function(x){return x!==sid;});
   lsSave();
   // No re-render here — modal stays open; parent worksheet refreshed on Done
+};
+
+// Categorized role-picker helpers (§4.4): toggle + restyle in place,
+// record "recent today", live category-aware search.
+window.rpToggle = function(btn){
+  var grid = document.getElementById('rpGrid'); if (!grid) return;
+  var k = grid.getAttribute('data-k'), sid = grid.getAttribute('data-sid');
+  var code = btn.getAttribute('data-code');
+  toggleRole(k, sid, code);
+  var on = btn.getAttribute('data-on') === '1';
+  btn.setAttribute('data-on', on ? '0' : '1');
+  if (on){
+    btn.style.background = '#fff'; btn.style.color = btn.getAttribute('data-off'); btn.style.outline = 'none';
+  } else {
+    btn.style.background = btn.getAttribute('data-bg'); btn.style.color = btn.getAttribute('data-fg');
+    btn.style.outline = '2px solid ' + btn.getAttribute('data-fg');
+    try {
+      var d = JSON.parse(localStorage.getItem('rp_recent')||'{}');
+      var codes = (d.day===state.date ? d.codes : []) || [];
+      codes = [code].concat(codes.filter(function(x){return x!==code;})).slice(0,5);
+      localStorage.setItem('rp_recent', JSON.stringify({day:state.date, codes:codes}));
+    } catch(e){}
+  }
+};
+window.rpFilter = function(v){
+  v = String(v||'').toLowerCase();
+  document.querySelectorAll('#rpGrid .rb').forEach(function(b){
+    b.style.display = b.getAttribute('data-q').indexOf(v) >= 0 ? '' : 'none';
+  });
+  document.querySelectorAll('#rpGrid .rp-cat').forEach(function(h){
+    var row = h.nextElementSibling, vis = row && row.querySelector('.rb:not([style*="display: none"])');
+    h.style.display = vis ? '' : 'none';
+    if (row) row.style.display = vis ? '' : 'none';
+  });
 };
 
 window.removeRoleFromPerson = function(k, sid, c){
