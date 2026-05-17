@@ -994,7 +994,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'shift-fullcover-rotate-v17-2026-05-16';
+var BUILD = 'roster-ot-fields-v18-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
@@ -1271,7 +1271,9 @@ function solveDay(team, date) {
   function shiftOK(s, brief, end){
     var sw = arShiftWindow(s.i, s.t, date);
     if (!sw) return false;
-    return (sw.s - OT_EXT_MIN) <= brief && (sw.e + OT_EXT_MIN) >= end;
+    var beforeExt = sw.otb==null ? OT_EXT_MIN : sw.otb;
+    var afterExt  = sw.ota==null ? OT_EXT_MIN : sw.ota;
+    return (sw.s - beforeExt) <= brief && (sw.e + afterExt) >= end;
   }
   // Weekly-OT lookup (memoized) — used to balance load so the engine
   // prefers staff with the LEAST OT this month (keeps people ≤36h/wk).
@@ -2199,12 +2201,21 @@ function renderReport() {
    position-eligible (AR_RULES), on a working shift that covers the
    flight window, and not already busy on an overlapping flight. */
 function arShiftWindow(staffId, team, date){
-  var info = lookupShift(state.roster[team+'-'+date+'-'+staffId]);
+  var bk = team+'-'+date+'-'+staffId;
+  var info = lookupShift(state.roster[bk]);
   if (!info || info.kind !== 'WORK') return null;
   var si = pt(info.in), so = pt(info.out);
   if (si==null || so==null) return null;
   if (so <= si) so += 1440;            // overnight shift
-  return {s:si, e:so, code:state.roster[team+'-'+date+'-'+staffId], hrs:info.hrs};
+  // Per-day OT recorded in the roster (separate from the base shift):
+  // hours before clock-in and after clock-out. null = not set (fall back
+  // to the generic OT_EXT_MIN); a number (incl. 0) = authoritative.
+  function otMin(suffix){
+    var v = state.roster[bk+suffix];
+    if (v==null || v==='') return null;
+    var n = parseFloat(v); return isNaN(n) ? null : Math.max(0,n)*60;
+  }
+  return {s:si, e:so, code:state.roster[bk], hrs:info.hrs, otb:otMin('|OTB'), ota:otMin('|OTA')};
 }
 function arBusyWindows(staffId, date, excludeFid){
   var out = [];
@@ -2393,7 +2404,13 @@ function renderRoster() {
           else if (info.kind === 'TRN'){ cls='rc-trn'; tip='Training'; label='TRN'; }
           else { cls='rc-work'; tip=info.label; label=sc; }
         }
-        cells+='<td class="'+cls+'" title="'+esc(tip)+'" onclick="setRoster(\''+s.i+'\',\''+ds+'\')">'+esc(label)+'</td>';
+        var otb=state.roster[k+'|OTB'], ota=state.roster[k+'|OTA'];
+        var otTip='', otMark='';
+        if ((otb&&parseFloat(otb)>0)||(ota&&parseFloat(ota)>0)){
+          otMark='<sup style="color:#dc2626;font-size:8px">'+(otb&&parseFloat(otb)>0?'+'+otb:'')+(ota&&parseFloat(ota)>0?'/'+ota+'+':'')+'</sup>';
+          otTip=' · OT '+(otb&&parseFloat(otb)>0?('ก่อน '+otb+'h '):'')+(ota&&parseFloat(ota)>0?('หลัง '+ota+'h'):'');
+        }
+        cells+='<td class="'+cls+'" title="'+esc(tip+otTip)+'" onclick="setRoster(\''+s.i+'\',\''+ds+'\')">'+esc(label)+otMark+'</td>';
       }
       var hrCls = hrs>=200?'hrs-ot':hrs>=160?'hrs-warn':'';
       var sum = staffOT[s.i];
@@ -2478,13 +2495,36 @@ window.setRoster = function(sid, ds){
         '<div style="font-size:11px;color:var(--sub);font-weight:700;text-transform:uppercase;margin-bottom:6px">All shift codes ('+workCodes.length+') · Red dot = OT (>8 hrs)</div>'+
         '<div id="shiftGrid" style="display:grid;grid-template-columns:repeat(8,1fr);gap:3px">'+workHtml+'</div>'+
       '</div>'+
+      '<div style="display:flex;gap:10px;align-items:flex-end;margin-top:10px;border-top:1px solid var(--line);padding-top:10px;flex-wrap:wrap">'+
+        '<div><label style="font-size:11px;color:var(--sub);display:block;margin-bottom:2px">OT ก่อนเข้า (ชม.)</label>'+
+          '<input class="input" id="otbInp" type="number" min="0" max="8" step="0.5" style="width:110px" value="'+esc(state.roster[k+'|OTB']||'')+'" placeholder="0"></div>'+
+        '<div><label style="font-size:11px;color:var(--sub);display:block;margin-bottom:2px">OT หลังเลิก (ชม.)</label>'+
+          '<input class="input" id="otaInp" type="number" min="0" max="8" step="0.5" style="width:110px" value="'+esc(state.roster[k+'|OTA']||'')+'" placeholder="0"></div>'+
+        '<button class="btn btn-primary btn-sm" onclick="saveRosterOT(\''+k+'\')">บันทึก OT</button>'+
+      '</div>'+
       '<div style="display:flex;gap:8px;margin-top:10px;border-top:1px solid var(--line);padding-top:10px">'+
-        (current ? '<button class="btn btn-secondary btn-sm" onclick="delete state.roster[\''+k+'\'];lsSave();this.closest(\'.modal\').remove();render()">🗑 Clear</button>' : '')+
+        (current ? '<button class="btn btn-secondary btn-sm" onclick="delete state.roster[\''+k+'\'];delete state.roster[\''+k+'|OTB\'];delete state.roster[\''+k+'|OTA\'];lsSave();this.closest(\'.modal\').remove();render()">🗑 Clear</button>' : '')+
         '<button class="btn btn-ghost btn-sm" style="margin-left:auto" onclick="this.closest(\'.modal\').remove()">Cancel</button>'+
       '</div>'+
     '</div></div>';
   var d = document.createElement('div'); d.innerHTML = html; document.body.appendChild(d.firstChild);
   setTimeout(function(){var s=document.getElementById('shiftSearch'); if(s)s.focus();},50);
+};
+// Save the per-day OT-before / OT-after fields (separate roster keys so
+// they never disturb the base shift code parsing). Empty = clear.
+window.saveRosterOT = function(k){
+  function set(suffix, val){
+    var v = String(val==null?'':val).trim();
+    if (v==='' || parseFloat(v)===0 || isNaN(parseFloat(v))) delete state.roster[k+suffix];
+    else state.roster[k+suffix] = String(Math.max(0, parseFloat(v)));
+  }
+  var ob = document.getElementById('otbInp'), oa = document.getElementById('otaInp');
+  set('|OTB', ob && ob.value);
+  set('|OTA', oa && oa.value);
+  lsSave();
+  var m = document.querySelector('.modal'); if (m) m.remove();
+  render();
+  toast('บันทึก OT แล้ว');
 };
 window.rosterFill = function(){var team=state.team==='ALL'?'EK':state.team;var d=new Date(state.date),y=d.getFullYear(),m=d.getMonth(),days=new Date(y,m+1,0).getDate();var WORK=['G12','G10','H10','H12'];var n=0;getStaffByTeam(team).forEach(function(s,idx){var off=idx%6;for(var d=1;d<=days;d++){var slot=(d+off)%6;var code=slot<4?WORK[slot]:'OFF';var k=team+'-'+y+'-'+p2(m+1)+'-'+p2(d)+'-'+s.i;if(!state.roster[k]){state.roster[k]=code;n++;}}});lsSave();toast('Filled '+n+' cells');render();};
 

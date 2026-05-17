@@ -154,12 +154,20 @@ function _lookupShift(code){
 // Returns {s,e} in minutes-from-midnight (e may exceed 1440 for overnight),
 // or null when the staffer is OFF / on leave / has no WORK code that day.
 function _shiftWindow(roster, team, iso, empId){
-  var info = _lookupShift(roster[team+'-'+iso+'-'+empId]);
+  var bk = team+'-'+iso+'-'+empId;
+  var info = _lookupShift(roster[bk]);
   if (!info || info.kind !== 'WORK') return null;
   var si = _parseHHMM(info.in), so = _parseHHMM(info.out);
   if (si == null || so == null) return null;
   if (so <= si) so += 1440;            // overnight shift
-  return {s:si, e:so, hrs:info.hrs};
+  // Per-day OT recorded in the roster (separate keys). null = not set
+  // (use generic OT_EXT_MIN); a number incl. 0 = authoritative.
+  function otMin(suffix){
+    var v = roster[bk+suffix];
+    if (v == null || v === '') return null;
+    var n = parseFloat(v); return isNaN(n) ? null : Math.max(0,n)*60;
+  }
+  return {s:si, e:so, hrs:info.hrs, otb:otMin('|OTB'), ota:otMin('|OTA')};
 }
 // Base shift is 8–12h; OT can be added before the shift starts or after
 // it ends, so the window is widened by OT_EXT_MIN each side. The shift
@@ -168,7 +176,9 @@ function _shiftWindow(roster, team, iso, empId){
 var OT_EXT_MIN = 180;
 function _shiftCovers(sw, brief, post){
   if (!sw) return false;
-  return (sw.s - OT_EXT_MIN) <= brief && (sw.e + OT_EXT_MIN) >= post;
+  var beforeExt = (sw.otb==null) ? OT_EXT_MIN : sw.otb;
+  var afterExt  = (sw.ota==null) ? OT_EXT_MIN : sw.ota;
+  return (sw.s - beforeExt) <= brief && (sw.e + afterExt) >= post;
 }
 
 // ───────────────────────────────────────────────────────────────────────
