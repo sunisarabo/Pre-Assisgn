@@ -1345,6 +1345,15 @@ function _toISO(v) {
     var y = m[3].length === 2 ? '20'+m[3] : m[3];
     return y+'-'+_p(m[2])+'-'+_p(m[1]);
   }
+  // "17MAY26", "17 MAY 26", "17-MAY-2026", "1MAY" — the format this dept
+  // uses everywhere; new Date() can't parse it so flights came back with
+  // a blank date and never matched the selected day (Daily Ops empty).
+  var mm = s.toUpperCase().match(/^(\d{1,2})\s*[-\/ ]?\s*(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\s*[-\/ ]?\s*(\d{2,4})?/);
+  if (mm) {
+    var MO={JAN:1,FEB:2,MAR:3,APR:4,MAY:5,JUN:6,JUL:7,AUG:8,SEP:9,OCT:10,NOV:11,DEC:12}[mm[2]];
+    var yy = mm[3] ? (mm[3].length===2 ? '20'+mm[3] : mm[3]) : String(new Date().getFullYear());
+    return yy+'-'+_p(MO)+'-'+_p(mm[1]);
+  }
   var dt = new Date(s);
   if (!isNaN(dt)) return Utilities.formatDate(dt, Session.getScriptTimeZone(), 'yyyy-MM-dd');
   return '';
