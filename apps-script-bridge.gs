@@ -284,7 +284,7 @@ function doGet(e) {
 }
 
 function doPost(e) {
-  var lock = LockService.getDocumentLock();
+  var lock = _acquireLock();
   var body, action, actor = _me();
   try {
     body   = JSON.parse(e.postData.contents);
@@ -292,7 +292,7 @@ function doPost(e) {
     if (!isAuthorized(actor)) {
       return _json({error: 'unauthorized: '+actor+' (not in Users tab or ALLOWED_WRITERS)'});
     }
-    if (!lock.tryLock(8000)) {
+    if (!lock || !lock.tryLock(8000)) {
       return _json({error: 'busy — another write in progress, retry'});
     }
     var result;
@@ -517,8 +517,8 @@ function saveRoster(body) {
   if (!isAuthorized(actor)) throw new Error('unauthorized: ' + actor + ' (not in Users tab or ALLOWED_WRITERS)');
   var cells = (body && body.cells) || [];
   if (!cells.length) return {ok:true, n:0};
-  var lock = LockService.getDocumentLock();
-  if (!lock.tryLock(8000)) throw new Error('busy — another write in progress, retry');
+  var lock = _acquireLock();
+  if (!lock || !lock.tryLock(8000)) throw new Error('busy — another write in progress, retry');
   try {
     var sh = _getOrCreateRosterSheet();
     var values = sh.getDataRange().getValues();
@@ -556,8 +556,8 @@ function saveRoster(body) {
 function writeAssignment(body) {
   var actor = _me();
   if (!isAuthorized(actor)) throw new Error('unauthorized: ' + actor + ' (not in Users tab or ALLOWED_WRITERS)');
-  var lock = LockService.getDocumentLock();
-  if (!lock.tryLock(8000)) throw new Error('busy — another write in progress, retry');
+  var lock = _acquireLock();
+  if (!lock || !lock.tryLock(8000)) throw new Error('busy — another write in progress, retry');
   try {
     var r = upsertAssignment(body, actor);
     _log(actor, 'upsertAssignment', JSON.stringify(body).slice(0,400));
@@ -568,8 +568,8 @@ function writeAssignment(body) {
 function removeAssignment(body) {
   var actor = _me();
   if (!isAuthorized(actor)) throw new Error('unauthorized: ' + actor + ' (not in Users tab or ALLOWED_WRITERS)');
-  var lock = LockService.getDocumentLock();
-  if (!lock.tryLock(8000)) throw new Error('busy — another write in progress, retry');
+  var lock = _acquireLock();
+  if (!lock || !lock.tryLock(8000)) throw new Error('busy — another write in progress, retry');
   try {
     var r = deleteAssignment(body, actor);
     _log(actor, 'deleteAssignment', JSON.stringify(body).slice(0,400));
@@ -1071,6 +1071,15 @@ function _parseHHMM(s) {
 function _me() {
   try { return Session.getActiveUser().getEmail() || ''; }
   catch(e){ return ''; }
+}
+// This is a STANDALONE web app (serves Index.html via HtmlService, not
+// bound to a spreadsheet). getDocumentLock() is only valid for
+// container-bound scripts — standalone returns null, so lock.tryLock()
+// threw on every write and ALL saves failed permanently. Use the script
+// lock (valid for standalone); fall back defensively.
+function _acquireLock() {
+  try { var l = LockService.getScriptLock(); if (l) return l; } catch(e){}
+  try { return LockService.getDocumentLock(); } catch(e2){ return null; }
 }
 
 function isAuthorized(email) {
