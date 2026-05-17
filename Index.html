@@ -485,48 +485,61 @@ function arRoleOrder(code){ return AR_RULES[arBaseCode(code)] || AR_RULES.DEFAUL
    canonical role + category so dashboards/reports read uniformly across
    all 5 team patterns. This documents the vocabulary — it does NOT
    change the assignment engine. */
-var ROLE_DICT = {
-  SUP:{cat:'SUP',     th:'หัวหน้าเวร (Supervisor)'},
-  SOD:{cat:'SUP',     th:'Start-of-Day / ผู้ดูแลกะ'},
-  FC :{cat:'CONTROL', th:'Front Check-in / Flight Control'},
-  GC :{cat:'CONTROL', th:'Gate Coordinator'},
-  GM :{cat:'CONTROL', th:'Gate Master / Monitor'},
-  GK :{cat:'CONTROL', th:'Gate Keeper / Flight Release'},
-  CT :{cat:'COUNTER', th:'เคาน์เตอร์เช็คอิน (Counter)'},
-  GA :{cat:'GATE',    th:'Gate Agent / Boarding'},
-  ARR:{cat:'ARRIVAL', th:'รับเครื่อง / Arrival'},
-  CS :{cat:'CREW',    th:'Crew Sign / Crew handling'},
-  PFD:{cat:'DOC',     th:'Post/Pre-Flight Document'},
-  CIQ:{cat:'DOC',     th:'Customs / Immigration / Quarantine'},
-  INAD:{cat:'ARRIVAL',th:'Inadmissible passenger'},
-  RF :{cat:'COUNTER', th:'Refund desk'},
-  STBY:{cat:'OTHER',  th:'สำรอง (Standby)'},
-  OJT:{cat:'TRAINEE', th:'ฝึกงาน (On-Job Training)'},
-  OTHER:{cat:'OTHER', th:'อื่น ๆ / ไม่ระบุ'}
+/* ── OFFICIAL AOTGA ROLE CODE DICTIONARY v2 (55 codes, 12 categories) ──
+   Authoritative — replaces the v1 reverse-engineered set. Engine
+   untouched; this drives the 📖 reference, chip colours and normRole. */
+var ROLE_BOOK = [{"c":"F1/Prio","e":"First Class Priority Counter 1","th":"เคาน์เตอร์ First Class ที่ 1","cat":"Counter — Premium","dp":"Passenger","lv":"PSA, SPSA","nt":"เคาน์เตอร์เฉพาะ first class + priority pass"},{"c":"F2/Prio","e":"First Class Priority Counter 2","th":"เคาน์เตอร์ First Class ที่ 2","cat":"Counter — Premium","dp":"Passenger","lv":"PSA, SPSA","nt":"เคาน์เตอร์เฉพาะ first class + priority pass"},{"c":"W1/Prio","e":"Premium Economy Counter 1","th":"เคาน์เตอร์ Premium Economy ที่ 1","cat":"Counter — Premium","dp":"Passenger","lv":"PSA, SPSA","nt":"W = World traveller plus"},{"c":"W2/Prio","e":"Premium Economy Counter 2","th":"เคาน์เตอร์ Premium Economy ที่ 2","cat":"Counter — Premium","dp":"Passenger","lv":"PSA, SPSA","nt":""},{"c":"J1/Prio","e":"Business Class or Priority Counter 1","th":"เคาน์เตอร์ Business / Priority ที่ 1","cat":"Counter — Premium","dp":"Passenger","lv":"PSA, SPSA","nt":"J = IATA Business"},{"c":"J2/Prio","e":"Business Class or Priority Counter 2","th":"เคาน์เตอร์ Business / Priority ที่ 2","cat":"Counter — Premium","dp":"Passenger","lv":"PSA, SPSA","nt":""},{"c":"WEB1","e":"Web check or Bag Drop Counter 1","th":"เคาน์เตอร์ Web check-in / Bag Drop ที่ 1","cat":"Counter — Digital","dp":"Passenger","lv":"PSA","nt":"ผู้โดยสาร check-in online แล้ว"},{"c":"WEB2","e":"Web check or Bag Drop Counter 2","th":"เคาน์เตอร์ Web check-in / Bag Drop ที่ 2","cat":"Counter — Digital","dp":"Passenger","lv":"PSA","nt":""},{"c":"Y1","e":"Economy Counter 1","th":"เคาน์เตอร์ Economy ที่ 1","cat":"Counter — Economy","dp":"Passenger","lv":"PSA","nt":"Y = IATA Economy"},{"c":"Y2","e":"Economy Counter 2","th":"เคาน์เตอร์ Economy ที่ 2","cat":"Counter — Economy","dp":"Passenger","lv":"PSA","nt":""},{"c":"Y3","e":"Economy Counter 3","th":"เคาน์เตอร์ Economy ที่ 3","cat":"Counter — Economy","dp":"Passenger","lv":"PSA","nt":""},{"c":"Y4","e":"Economy Counter 4","th":"เคาน์เตอร์ Economy ที่ 4","cat":"Counter — Economy","dp":"Passenger","lv":"PSA","nt":""},{"c":"Y5","e":"Economy Counter 5","th":"เคาน์เตอร์ Economy ที่ 5","cat":"Counter — Economy","dp":"Passenger","lv":"PSA","nt":""},{"c":"Y6","e":"Economy Counter 6","th":"เคาน์เตอร์ Economy ที่ 6","cat":"Counter — Economy","dp":"Passenger","lv":"PSA","nt":""},{"c":"Y7","e":"Economy Counter 7","th":"เคาน์เตอร์ Economy ที่ 7","cat":"Counter — Economy","dp":"Passenger","lv":"PSA","nt":"Max — peak flights only"},{"c":"GC","e":"Gate Controller","th":"ผู้ควบคุม Gate","cat":"Gate","dp":"Passenger","lv":"SPSA, PSS","nt":"หัวหน้า boarding ประจำ flight"},{"c":"GC(INT)","e":"Gate Controller — International","th":"ผู้ควบคุม Gate (ระหว่างประเทศ)","cat":"Gate","dp":"Passenger","lv":"SPSA, PSS","nt":"INT มี checklist พิเศษ"},{"c":"GA","e":"Gate Agent","th":"พนักงานประจำ Gate","cat":"Gate","dp":"Passenger","lv":"PSA","nt":"ตรวจ boarding pass + pre-board"},{"c":"G-D","e":"Gate Domestic","th":"Gate เที่ยวบินในประเทศ","cat":"Gate","dp":"Passenger","lv":"PSA, SPSA","nt":"ระบุประเภท flight"},{"c":"G-I","e":"Gate International","th":"Gate เที่ยวบินระหว่างประเทศ","cat":"Gate","dp":"Passenger","lv":"PSA, SPSA","nt":"ระบุประเภท flight"},{"c":"GBD","e":"Ground Board (arr & dep)","th":"Ground Board ขาเข้า-ขาออก","cat":"Gate","dp":"Passenger","lv":"PSA","nt":"support ตอนรับ-ส่ง pax"},{"c":"G(B)","e":"Ground Board 2nd Bus","th":"Ground Board รถบัสคันที่ 2","cat":"Gate","dp":"Passenger","lv":"PSA","nt":"ใช้รถบัส >1 คัน"},{"c":"ARR","e":"Arrival","th":"ขาเข้า","cat":"Arrival","dp":"Passenger","lv":"PSA, SPSA","nt":"งานทั่วไป flight ขาเข้า"},{"c":"AC","e":"Meet Aircraft","th":"รับเครื่อง","cat":"Arrival","dp":"Passenger","lv":"PSA, SPSA","nt":"meet จุดที่เครื่องจอด"},{"c":"BGO","e":"Boco (Bingo)","th":"Bingo — final headcount","cat":"Arrival","dp":"Passenger","lv":"SPSA","nt":"final count ก่อนปิด flight"},{"c":"FR","e":"Flight Release","th":"ปล่อยเที่ยวบิน","cat":"Flow Control","dp":"Passenger","lv":"SPSA, PSS","nt":"อนุมัติ release flight"},{"c":"FC","e":"Flight Controller","th":"ผู้ควบคุมเที่ยวบิน","cat":"Flow Control","dp":"Passenger","lv":"PSS","nt":"ภาพรวม flight ทั้งกะ"},{"c":"SOD","e":"Supervisor On Duty","th":"Supervisor ประจำกะ","cat":"Flow Control","dp":"Passenger","lv":"PSS, BSS","nt":"หัวหน้ากะ"},{"c":"TF/CIQ","e":"Escort Transfer Pax or CIQ","th":"นำส่ง pax transfer / ผ่าน CIQ","cat":"Escort","dp":"Passenger","lv":"PSA","nt":"CIQ = Customs/Immig/Quarantine"},{"c":"ESCT","e":"Airside escort","th":"Escort ใน airside","cat":"Escort","dp":"Special","lv":"Special staff","nt":"นำพา VIP/special pax"},{"c":"WEL","e":"Welcome Guest","th":"ต้อนรับลูกค้า","cat":"Service","dp":"Passenger","lv":"PSA, SPSA","nt":"ต้อนรับ premium pax"},{"c":"SD","e":"Service Desk","th":"โต๊ะบริการ","cat":"Service","dp":"Passenger","lv":"PSA","nt":"ตอบคำถาม + ช่วย pax"},{"c":"FLW","e":"Floor walker","th":"พนักงานเดินตรวจ floor","cat":"Service","dp":"Passenger","lv":"PSA","nt":"ช่วย pax พื้นที่ check-in"},{"c":"Asst pax in","e":"Assist arrival passenger","th":"ช่วยเหลือ pax ขาเข้า","cat":"Service","dp":"Passenger","lv":"PSA","nt":"aircraft → exit"},{"c":"Asst pax out","e":"Assist departure passenger","th":"ช่วยเหลือ pax ขาออก","cat":"Service","dp":"Passenger","lv":"PSA","nt":"check-in → gate"},{"c":"Asst patient","e":"Assist patient escort to POST1","th":"ช่วย pax ผู้ป่วย — นำส่ง POST1","cat":"Service","dp":"Special","lv":"Special staff","nt":"เคส medical"},{"c":"BIR","e":"Assist pax to Baggage Inspection Room","th":"นำ pax ไปห้องตรวจกระเป๋า","cat":"Service","dp":"Baggage","lv":"BSA","nt":"เคส customs"},{"c":"POST1","e":"Standby POST1 for coordinate","th":"Standby POST1 — ประสานงาน","cat":"Service","dp":"Special","lv":"Special staff","nt":"จุดประสานงาน tarmac"},{"c":"CRW","e":"Crew Sign","th":"Crew sign-in","cat":"Crew Handling","dp":"Passenger","lv":"PSA","nt":"เซ็นชื่อลูกเรือ"},{"c":"Crewsign in","e":"Crewsign arrival","th":"Crewsign ขาเข้า","cat":"Crew Handling","dp":"Passenger","lv":"PSA","nt":"ลูกเรือลงเครื่อง"},{"c":"Crewsign out","e":"Crewsign departure","th":"Crewsign ขาออก","cat":"Crew Handling","dp":"Passenger","lv":"PSA","nt":"ลูกเรือขึ้นเครื่อง"},{"c":"Asst crew in","e":"Assist crew arrival","th":"ช่วยลูกเรือขาเข้า","cat":"Crew Handling","dp":"Passenger","lv":"PSA","nt":""},{"c":"Asst crew out","e":"Assist crew departure","th":"ช่วยลูกเรือขาออก","cat":"Crew Handling","dp":"Passenger","lv":"PSA","nt":""},{"c":"Doc/crewsign","e":"Document and crewsign (Turnaround)","th":"เอกสาร + crewsign (Turnaround)","cat":"Crew Handling","dp":"Passenger","lv":"PSA, SPSA","nt":"turnaround — 1 คน 2 หน้าที่"},{"c":"Asst bag in","e":"Assist arrival baggage","th":"ช่วยกระเป๋าขาเข้า","cat":"Baggage","dp":"Baggage","lv":"BSA, Porter LL","nt":"กระเป๋าหาย/ขน"},{"c":"Asst bag out","e":"Assist departure baggage","th":"ช่วยกระเป๋าขาออก","cat":"Baggage","dp":"Baggage","lv":"BSA, Porter LL","nt":"bag drop / oversize"},{"c":"Doc","e":"Document","th":"เอกสาร","cat":"Admin","dp":"Passenger","lv":"Admin Doc, SPSA","nt":"งานเอกสารทั่วไป"},{"c":"PFD","e":"Post Flight Document","th":"เอกสารหลังเที่ยวบิน","cat":"Admin","dp":"Passenger","lv":"Admin Doc, SPSA","nt":"consolidate doc หลัง flight"},{"c":"APPS","e":"Fill in manual TH APPS","th":"กรอก APPS ระบบไทย","cat":"Admin","dp":"Passenger","lv":"Admin Doc","nt":"Advance Passenger Processing"},{"c":"9 หน่วย","e":"Submit letters to 9 authorities within 1 day","th":"ส่งหนังสือ 9 หน่วยงาน ภายใน 1 วัน","cat":"Admin","dp":"Passenger","lv":"Admin Doc","nt":"deadline 1 day"},{"c":"Monitor email","e":"Monitor emails throughout the shift","th":"ดูแล email ตลอดกะ","cat":"Admin","dp":"Passenger","lv":"Admin Doc, SPSA","nt":"inbound ของฝ่าย"},{"c":"การเงิน","e":"Clear finance on behalf","th":"เคลียร์การเงินแทน","cat":"Admin","dp":"Passenger","lv":"SPSA","nt":"เคลียร์ค่าใช้จ่าย flight"},{"c":"Asst catering","e":"Coordinate and assist catering","th":"ประสาน + ช่วย catering","cat":"Coordination","dp":"Passenger","lv":"SPSA","nt":"ติดต่อ catering vendor"},{"c":"OJT","e":"On Job Training","th":"ฝึกงานในงานจริง","cat":"Training","dp":"All","lv":"Trainee","nt":"trainee สังเกตการณ์"},{"c":"ASST","e":"Operational Assistance — new PSA","th":"ช่วยเหลือปฏิบัติงาน — PSA ใหม่","cat":"Training","dp":"Passenger","lv":"Senior PSA","nt":"พี่เลี้ยง PSA ใหม่"}];
+var ROLE_CAT_STYLE = {
+  'Counter — Premium':{b:'#FEE2E2',t:'#991B1B',d:'#FCA5A5'},
+  'Counter — Digital':{b:'#DBEAFE',t:'#1E40AF',d:'#93C5FD'},
+  'Counter — Economy':{b:'#FEF3C7',t:'#92400E',d:'#FCD34D'},
+  'Gate':{b:'#E0F2FE',t:'#075985',d:'#7DD3FC'},
+  'Arrival':{b:'#F0FDF4',t:'#166534',d:'#86EFAC'},
+  'Flow Control':{b:'#EDE9FE',t:'#5B21B6',d:'#C4B5FD'},
+  'Escort':{b:'#FFF7ED',t:'#9A3412',d:'#FDBA74'},
+  'Service':{b:'#FFF7ED',t:'#9A3412',d:'#FDBA74'},
+  'Crew Handling':{b:'#F0F9FF',t:'#075985',d:'#7DD3FC'},
+  'Baggage':{b:'#FEF3C7',t:'#92400E',d:'#FCD34D'},
+  'Admin':{b:'#F1F5F9',t:'#475569',d:'#CBD5E1'},
+  'Coordination':{b:'#FFFBEB',t:'#854D0E',d:'#FDE68A'},
+  'Training':{b:'#F0FDFA',t:'#115E59',d:'#5EEAD4'},
+  'Other':{b:'#F1F5F9',t:'#475569',d:'#CBD5E1'}
 };
-var ROLE_SYN = {SPVR:'SUP',SUP:'SUP',SOD:'SOD',ASM:'SUP',SM:'SUP',PSM:'SUP',
-  FC:'FC',CF:'FC',GC:'GC',GM:'GM',GK:'GK',FR:'GK',CT:'CT',C:'CT',H:'CT',
-  CTR:'CT',KSK:'CT',KIOSK:'CT',RF:'RF',G:'GA',GA:'GA',GATE:'GA',GB:'GA',
-  BDRP:'GA',BGO:'GA',D:'GA',ARR:'ARR',AC:'ARR',A:'ARR',TF:'ARR',BIR:'ARR',
-  BINGO:'ARR',DEBRIEF:'ARR',BUS:'ARR',INAD:'INAD',CS:'CS',CREW:'CS',
-  CREWSIGN:'CS',PFD:'PFD',FILE:'PFD',SUM:'PFD',APPS:'PFD',PSC:'PFD',
-  CIQ:'CIQ',STBY:'STBY',OJT:'OJT',TRN:'OJT',ASST:'OJT'};
-// raw → {code,cat,label}. Strips carrier prefix, takes primary of a
-// compound (/ or +), strips trailing digits, maps synonyms.
+var _ROLE_BY_U = {}; ROLE_BOOK.forEach(function(r){ _ROLE_BY_U[r.c.toUpperCase()] = r; });
+// v1(legacy/team) raw code → official v2 code (Changelog v1→v2)
+var ROLE_MIGRATE = {SPVR:'SOD',SUP:'SOD',SOD:'SOD',ASM:'SOD',SM:'SOD',PSM:'SOD',
+  FC:'FC',CF:'FC',FR:'FR',GC:'GC','GC(INT)':'GC(INT)','GM(INT)':'GC(INT)',GM:'GC',
+  GK:'GA',G:'GA',GA:'GA',GATE:'GA',GB:'GA',BDRP:'GA','G-D':'G-D','G-I':'G-I',GBD:'GBD',
+  C1:'Y1',C2:'Y2',C3:'Y3',C4:'Y4',C5:'Y5',C6:'Y6',C7:'Y7',CT1:'J1/Prio',CT2:'W1/Prio',
+  CT3:'Y3',CT4:'Y4',CT5:'Y5','CT-BG':'WEB1','CT-ECO':'Y1',CTR:'Y1',KSK:'WEB1',KIOSK:'WEB1',
+  CS:'GA',RF:'SD',ARR:'ARR',AC:'AC',BGO:'BGO',BINGO:'BGO',INAD:'TF/CIQ',CIQ:'TF/CIQ',
+  TF:'TF/CIQ',ESCT:'ESCT',WEL:'WEL',SD:'SD',FLW:'FLW',BIR:'BIR',POST1:'POST1',
+  CRW:'CRW',CREW:'CRW',CREWSIGN:'CRW',PFD:'PFD',DOC:'Doc',FILE:'PFD',SUM:'PFD',
+  APPS:'APPS',PSC:'Doc',BUS:'GBD',DEBRIEF:'PFD',OJT:'OJT',ASST:'ASST',TRN:'OJT',STBY:'POST1'};
+// raw → {code,cat,label,style}. Exact official first, else legacy migrate.
 function normRole(raw){
-  var s = String(raw||'').trim().toUpperCase();
-  if (!s) return {code:'OTHER',cat:'OTHER',label:'-'};
-  s = s.replace(/^(KC|OZ|KE|9C|CA|CZ|FM|3U|HX|MH|QR|EK|TR|JQ|TK|AK|QZ|8M|SV|WK|WY|SQ|EY|SU|PG|CX|HB|ZF|G9|6E|QP|IT|IX|AI|DE|OM|FY|UO)\b[\/\-]/,'');
-  var prim = s.split(/[\/+]/)[0].trim();
-  var base = prim.replace(/\d+$/,'').replace(/[^A-Z]/g,'');
-  var code = ROLE_SYN[base] || ROLE_SYN[prim] || (ROLE_DICT[base]?base:null);
-  if (!code){
-    if (/^C\d|^CT|^H\d/.test(prim)) code='CT';
-    else if (/^G\d|^G$/.test(prim)) code='GA';
-    else code='OTHER';
+  var s = String(raw||'').trim();
+  if (!s) return {code:'-',cat:'Other',label:'-',style:ROLE_CAT_STYLE.Other};
+  var hit = _ROLE_BY_U[s.toUpperCase()];
+  if (!hit){
+    var t = s.toUpperCase()
+      .replace(/^(KC|OZ|KE|9C|CA|CZ|FM|3U|HX|MH|QR|EK|TR|JQ|TK|AK|QZ|8M|SV|WK|WY|SQ|EY|SU|PG|CX|HB|ZF|G9|6E|QP|IT|IX|AI|DE|OM|FY|UO)\b[\/\-]/,'');
+    hit = _ROLE_BY_U[t];
+    if (!hit){
+      var prim = t.split(/[\/+]/)[0].trim().replace(/\(.*\)/,'').replace(/\s+\d+$/,'');
+      var base = prim.replace(/\d+$/,'');
+      var mc = ROLE_MIGRATE[t] || ROLE_MIGRATE[prim] || ROLE_MIGRATE[base];
+      if (!mc){
+        if (/^[FWJ]\d/.test(prim)) mc = prim[0]+'1/Prio';
+        else if (/^WEB/.test(prim)) mc = 'WEB1';
+        else if (/^[YHC]\d/.test(prim)) mc = 'Y1';
+        else if (/^G\d|^G$/.test(prim)) mc = 'GA';
+      }
+      hit = mc ? _ROLE_BY_U[mc.toUpperCase()] : null;
+    }
   }
-  var d = ROLE_DICT[code] || ROLE_DICT.OTHER;
-  return {code:code, cat:d.cat, label:d.th};
+  if (!hit) return {code:s,cat:'Other',label:s,style:ROLE_CAT_STYLE.Other};
+  return {code:hit.c, cat:hit.cat, label:hit.th, style:ROLE_CAT_STYLE[hit.cat]||ROLE_CAT_STYLE.Other};
 }
 function normStatus(raw){
   var info = lookupShift(raw);
@@ -539,10 +552,8 @@ function normStatus(raw){
   if (info.kind==='SWAP') return 'SWAP';
   return 'OTHER';
 }
-/* Authoritative Role Code Rule Book (60 codes from 13 teams, 01-18 MAY
-   2026). The single reference shown in 📖 Role Codes. */
-var ROLE_BOOK = [{"c":"SPVR","f":"Supervisor","cat":"Supervisory","tm":"SU, WYWK, TR, KE, AKQZ","ex":"SPVR / SPVR C / SPVR G","nt":"หัวหน้าทีมประจำกะ ไม่ลง position จริง"},{"c":"SUP","f":"Supervisor (variant)","cat":"Supervisory","tm":"QR, WYWK","ex":"SUP","nt":"Synonym ของ SPVR (QR/WYWK ใช้)"},{"c":"ASM","f":"Asst Service Manager","cat":"Supervisory","tm":"WYWK","ex":"ASM","nt":"ผู้ช่วยผจก. ฝ่ายบริการ"},{"c":"SM","f":"Service Manager","cat":"Supervisory","tm":"WYWK","ex":"SM","nt":"ผจก. ฝ่ายบริการ ระดับสูงกว่า ASM"},{"c":"GM","f":"Gate Master / Manager","cat":"Supervisory","tm":"TK, SQ, CHN, EY, PG, QR","ex":"GM / GM(INT) / GM (DOM)","nt":"ผู้ดูแล gate ระดับ supervisor"},{"c":"PSM","f":"Pax Service Manager","cat":"Supervisory","tm":"TK","ex":"PSM","nt":"เฉพาะ TK"},{"c":"FC","f":"Front Check-in","cat":"Counter","tm":"WYWK, TK, TR, SQ, CHN, EY, KE, PG, QR","ex":"FC / FC+J1 / FC/INAD","nt":"ยืน counter ด้านหน้าสุด"},{"c":"CF","f":"Counter Front","cat":"Counter","tm":"JQ, AKQZ, CHARTER","ex":"CF/PFD / CF/C","nt":"Synonym ของ FC (JQ ใช้แทน FC)"},{"c":"C1","f":"Counter #1","cat":"Counter","tm":"KE, SQ, CHN, AKQZ, WYWK, QR","ex":"C1 / FC/C1 / C1/RF","nt":"Counter เลขที่ 1"},{"c":"C2-C6","f":"Counter #2-#6","cat":"Counter","tm":"KE, SQ, CHN, AKQZ, WYWK, QR","ex":"C2/C3/C4/C5/C6","nt":"Counter เลขที่ 2-6"},{"c":"CT1-CT5","f":"Counter Type 1-5","cat":"Counter","tm":"TK, SQ, CHN, QR","ex":"CT1/CT2/CT3/CT4/CT5","nt":"Counter แยกตาม class"},{"c":"CT-BG DRP","f":"Bag Drop Counter","cat":"Counter","tm":"JQ","ex":"CT-BG DRP","nt":"Counter เฉพาะ bag drop"},{"c":"CT-ECO","f":"Economy Counter","cat":"Counter","tm":"JQ","ex":"CT-ECO/G","nt":"Counter Economy + gate"},{"c":"CS","f":"Check-in Start","cat":"Counter","tm":"JQ, TK, SQ, CHN, EY, PG, QR","ex":"CS / CS627","nt":"เปิด counter ครั้งแรกของ flight"},{"c":"RF","f":"Refund","cat":"Counter","tm":"WYWK","ex":"C1/RF","nt":"Counter รับ refund/rebooking"},{"c":"GC","f":"Gate Coordinator","cat":"Gate","tm":"WYWK, JQ, TR, KE, AKQZ, CHARTER","ex":"GC / GC/F","nt":"ผู้ประสาน gate"},{"c":"GK","f":"Gate Keeper","cat":"Gate","tm":"JQ, TK, SQ, CHN, KE, QR","ex":"GK / FC/GK","nt":"ตรวจ boarding pass ที่ gate"},{"c":"G","f":"Gate Agent (generic)","cat":"Gate","tm":"ทุกทีม","ex":"G / C5/G","nt":"Boarding gate agent"},{"c":"G1","f":"Gate 1","cat":"Gate","tm":"TR","ex":"G1","nt":"Gate stand #1 (TR)"},{"c":"G2","f":"Gate 2","cat":"Gate","tm":"SU, TR","ex":"G2","nt":"Gate stand #2"},{"c":"AC","f":"Arrival Coordinator","cat":"Gate/Arr","tm":"WYWK, TK, TR, CHN","ex":"AC / C/AC","nt":"ประสานงานขาเข้า"},{"c":"GATE","f":"Gate duty","cat":"Gate","tm":"SU, WYWK, TK, SQ, EY, PG, AKQZ","ex":"GATE / GATE 417","nt":"Generic gate role"},{"c":"GB","f":"Gate Boarding","cat":"Gate","tm":"SU, PG","ex":"GB / GB*","nt":"SU/PG — boarding final phase"},{"c":"GM (INT)","f":"Gate Master Intl","cat":"Gate","tm":"PG","ex":"GM (INT)","nt":"PG — gate ระหว่างประเทศ"},{"c":"D / D-B","f":"Departure / Departure-B","cat":"Gate","tm":"PG","ex":"D / D-B","nt":"PG — departure controller"},{"c":"ARR","f":"Arrival service","cat":"Arrival","tm":"ทุกทีมยกเว้น SU","ex":"ARR / ARR+BINGO","nt":"Service ขาเข้า"},{"c":"PFD","f":"Post-Flight Document","cat":"Arrival","tm":"SU, JQ, TK, SQ, CHN, EY, QR","ex":"PFD / CF/PFD","nt":"เอกสารหลังเครื่องออก"},{"c":"INAD","f":"Inadmissible passenger","cat":"Arrival","tm":"TK","ex":"FC/INAD","nt":"ผดส.ถูกปฏิเสธ ส่งกลับ"},{"c":"BINGO","f":"Final flight count","cat":"Arrival","tm":"EY","ex":"ARR+BINGO","nt":"EY — final headcount"},{"c":"DEBRIEF","f":"Post-flight debrief","cat":"Arrival","tm":"EY","ex":"B4+DEBRIEF","nt":"ประชุมสรุปหลัง flight"},{"c":"BUS","f":"Bus / Apron transport","cat":"Arrival","tm":"CHN","ex":"BUS","nt":"รถบัสรับ ผดส.จาก gate"},{"c":"SOD","f":"Service On Duty","cat":"Admin","tm":"JQ, TK, SQ, CHN, EY, CHARTER, KE","ex":"SOD / SOD/FC","nt":"เปิดบริการเริ่มกะ"},{"c":"CREW","f":"Crew handling","cat":"Admin","tm":"TK, SQ, EY, KE, PG, AKQZ","ex":"CREW","nt":"รับ-ส่งลูกเรือ"},{"c":"CREWSIGN","f":"Crew sign-in","cat":"Admin","tm":"ADMIN DOC, PORTER","ex":"CREWSIGN (0500-0530)","nt":"เซ็นชื่อลูกเรือก่อนขึ้นเครื่อง"},{"c":"APPS","f":"APPS document","cat":"Admin","tm":"ADMIN DOC","ex":"APPS+PSC (1000-1100)","nt":"Advance Passenger Processing"},{"c":"PSC","f":"Passenger Service Charge","cat":"Admin","tm":"ADMIN DOC","ex":"APPS/PSC","nt":"ค่าธรรมเนียม PSC"},{"c":"CIQ","f":"Customs/Immig/Quarantine","cat":"Admin","tm":"PG, CHARTER","ex":"CIQ","nt":"ผ่านด่าน CIQ"},{"c":"H2-H6","f":"Check-in counter H2-H6","cat":"Station","tm":"SU","ex":"H2..H6","nt":"SU — counter row H"},{"c":"G2-G12","f":"Gate position G2-G12","cat":"Station","tm":"SU","ex":"G2..G12","nt":"SU — gate stand 2-12"},{"c":"B1-B4","f":"Boarding station B1-B4","cat":"Station","tm":"EY","ex":"B1+GATE","nt":"EY — boarding station"},{"c":"J1-J3","f":"J-class station","cat":"Station","tm":"EY","ex":"FC+J1","nt":"EY — J-class service"},{"c":"Y1-Y3","f":"Y-class / arrival","cat":"Station","tm":"EY","ex":"Y1+STATIONARY","nt":"EY — Y-class/arrival"},{"c":"STATIONARY","f":"Stationary post","cat":"Station","tm":"EY","ex":"B3+STATIONARY","nt":"EY — ประจำจุด"},{"c":"WEL GST","f":"Welcome Guest","cat":"Station","tm":"EY","ex":"WEL GST+GATE","nt":"EY — ต้อนรับ premium"},{"c":"OFF","f":"Day off","cat":"Status","tm":"ทุกทีม","ex":"OFF / OFF/KC","nt":"วันหยุดประจำสัปดาห์"},{"c":"X","f":"Off (alt)","cat":"Status","tm":"WYWK, KE, JQ, TK","ex":"X","nt":"Synonym ของ OFF"},{"c":"XX","f":"Double off / OT off","cat":"Status","tm":"EY, TR, KE","ex":"XX","nt":"ลาเต็มวัน/OFF แต่มา OT"},{"c":"VAC","f":"Vacation","cat":"Status","tm":"ทุกทีม","ex":"VAC","nt":"ลาพักร้อน"},{"c":"SL","f":"Sick Leave","cat":"Status","tm":"PORTER","ex":"SL","nt":"ลาป่วย"},{"c":"OT","f":"Overtime (เวลา)","cat":"Status","tm":"ทุกทีม","ex":"07-12 / 14-22","nt":"ระบุช่วงเวลา OT"},{"c":"OTX","f":"OT eXtension","cat":"Status","tm":"SU","ex":"MIRANTEE OTX","nt":"OT ต่อเนื่อง"},{"c":"OJT","f":"On-the-Job Training","cat":"Status","tm":"WYWK, EY, CHARTER","ex":"OJT / OJT SOD","nt":"trainee สังเกตการณ์"},{"c":"STBY","f":"Standby","cat":"Status","tm":"CHARTER","ex":"STBY","nt":"พร้อมเรียกใช้งาน"},{"c":"ZF","f":"Contractor tag","cat":"Status","tm":"SU","ex":"TASSANEE ZF","nt":"SU — contractor/outsource"},{"c":"KC","f":"Air Astana code-share","cat":"Carrier","tm":"SU, KE","ex":"OFF/KC","nt":"KE-Astana code-share"},{"c":"OZ","f":"Asiana code-share","cat":"Carrier","tm":"KE","ex":"OZ747","nt":"KE-Asiana code-share"},{"c":"9C","f":"Spring Airlines","cat":"Carrier","tm":"CHN","ex":"9C8781","nt":"CHN handles 9C"},{"c":"3U","f":"Sichuan Airlines","cat":"Carrier","tm":"CHN","ex":"3U3931","nt":"CHN handles 3U"},{"c":"6E","f":"IndiGo","cat":"Carrier","tm":"TR","ex":"6E1071","nt":"TR handles 6E"},{"c":"QP","f":"Akasa Air","cat":"Carrier","tm":"TR","ex":"QP618","nt":"TR handles QP"}];
-var SYN_STD = [["Front Check-in","FC (10 ทีม)","CF (JQ,AKQZ,CHARTER)","→ FC"],["Supervisor","SPVR (5 ทีม)","SUP (QR,WYWK)","→ SPVR"],["Day off","OFF","X / XX","→ OFF"],["Gate duty","GATE","G / GM / GB","→ G ทั่วไป, GATE+# เจาะจง"],["Counter #","C1-C6","CT1-CT5 / CT-BG","→ C# ลำดับ, CT# ตาม class"],["On-duty start","SOD","ASM / SM","→ SOD"],["OT marker","HH-HH ในคอลัมน์ OT","OTX / RE col","→ OT column (HH-HH)"]];
+var SYN_STD = [["Counter premium","CT1/CT2 (class)","ไม่ระบุ priority","F1/Prio · W1/Prio · J1/Prio"],["Counter economy","C1-C6 (เลขเคาน์เตอร์)","C7+","Y1-Y7"],["Web check-in","(ไม่มีใน v1)","—","WEB1 · WEB2"],["Gate","G / GM / GB / GK / GATE","ปนกัน","GC · GA · G-D · G-I · GBD · G(B)"],["Supervisor on duty","SPVR / SUP / ASM / SM","หลายคำ","SOD"],["Bingo","BINGO","—","BGO"],["Compound role","FC/C3/GC (คั่น /)","—","หลาย chip แยก (FC + Y3 + GC)"],["Asst (เจาะจง)","ASST (รวม)","—","Asst pax/bag/crew in-out, Asst patient, Asst catering"]];
+var ROLE_V1V2 = [["Counter naming","C1-C6 / CT1-CT5","F/W/J + WEB + Y1-Y7"],["Premium tag","ไม่มี","/Prio suffix"],["Gate types","G/GATE/GM/GB","GC/GA/G-D/G-I/GBD/G(B)/GC(INT)"],["Thai admin","ไม่มี","9 หน่วย · การเงิน · Monitor email"],["Removed","GM,GB,CT1-5,CT-BG,ZF,OTX","— (ต้อง map ใหม่)"]];
 
 /* Eligibility: position must appear in the role's rule list */
 function rolePosOK(code, pos){ return arRoleOrder(code).indexOf(pos) >= 0; }
@@ -1081,7 +1092,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'flightdate-ddmmm-v27-2026-05-16';
+var BUILD = 'rolebook-v2-official-v28-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
@@ -2179,7 +2190,9 @@ function renderTeamAssign() {
       var cls = roles.length ? 'ta-cell has' : 'ta-cell';
       var chips = roles.map(function(r){
         var nr = normRole(r);
-        return '<span class="ta-rcode" onclick="event.stopPropagation();removeRole(\''+fkey+'\',\''+r+'\',\''+s.i+'\')" title="'+esc(r+' → '+nr.code+' · '+nr.label+' (คลิก × เพื่อลบ)')+'">'+esc(r)+'<span class="ta-x">×</span></span>';
+        var st = nr.style || {};
+        var sty = st.b ? ('background:'+st.b+';color:'+st.t+';border-color:'+st.d) : '';
+        return '<span class="ta-rcode" style="'+sty+'" onclick="event.stopPropagation();removeRole(\''+fkey+'\',\''+r+'\',\''+s.i+'\')" title="'+esc(r+' → '+nr.code+' · '+nr.cat+' · '+nr.label+' (คลิก × เพื่อลบ)')+'">'+esc(r)+'<span class="ta-x">×</span></span>';
       }).join('');
       var addBtn = '<span class="ta-add" onclick="event.stopPropagation();addRoleToPerson(\''+fkey+'\',\''+s.i+'\')" title="Add code">+</span>';
       var tip = roles.length ? roles.length+' codes: '+roles.join(', ')+' · click chip × to remove · + to add' : 'Click + to assign';
@@ -2758,31 +2771,36 @@ window.importLL = async function(force){
 // Standard role / status code reference — the single source of truth so
 // daily reports read uniformly across every team's own code style.
 window.showRoleCodes = function(){
-  var cats = ['Supervisory','Counter','Gate','Gate/Arr','Arrival','Admin','Station','Status','Carrier'];
+  var cats = ['Counter — Premium','Counter — Digital','Counter — Economy','Gate','Arrival','Flow Control','Escort','Service','Crew Handling','Baggage','Admin','Coordination','Training'];
   var rows = '';
   cats.forEach(function(cat){
     var grp = ROLE_BOOK.filter(function(r){return r.cat===cat;});
     if (!grp.length) return;
-    rows += '<tr><td colspan="5" style="background:var(--bg2);font-weight:700;font-size:11px;text-transform:uppercase">'+esc(cat)+' ('+grp.length+')</td></tr>';
+    var cs = ROLE_CAT_STYLE[cat]||ROLE_CAT_STYLE.Other;
+    rows += '<tr><td colspan="5" style="background:'+cs.b+';color:'+cs.t+';font-weight:700;font-size:11px;text-transform:uppercase">'+esc(cat)+' ('+grp.length+')</td></tr>';
     grp.forEach(function(r){
-      var canon = normRole(r.c);
-      rows += '<tr><td><span class="badge badge-brand">'+esc(r.c)+'</span></td>'+
-        '<td>'+esc(r.f)+'</td>'+
-        '<td style="font-size:11px"><span class="badge">'+esc(canon.code)+'</span></td>'+
-        '<td style="font-size:11px;color:var(--sub)">'+esc(r.tm)+'</td>'+
-        '<td style="font-size:11px;color:var(--sub)">'+esc(r.nt)+(r.ex?(' · ตัวอย่าง: '+r.ex):'')+'</td></tr>';
+      rows += '<tr><td><span style="display:inline-block;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:700;background:'+cs.b+';color:'+cs.t+';border:1px solid '+cs.d+'">'+esc(r.c)+'</span></td>'+
+        '<td style="font-size:12px">'+esc(r.e)+'</td>'+
+        '<td style="font-size:11px;color:var(--sub)">'+esc(r.th)+'</td>'+
+        '<td style="font-size:11px;color:var(--sub)">'+esc(r.dp)+' · '+esc(r.lv)+'</td>'+
+        '<td style="font-size:11px;color:var(--sub)">'+esc(r.nt)+'</td></tr>';
     });
   });
   var synRows = SYN_STD.map(function(s){
     return '<tr><td>'+esc(s[0])+'</td><td style="font-size:11px">'+esc(s[1])+'</td><td style="font-size:11px">'+esc(s[2])+'</td><td><b>'+esc(s[3])+'</b></td></tr>';
   }).join('');
-  var html = '<div class="modal on" onclick="if(event.target===this)this.remove()"><div class="modal-box" style="max-width:860px;max-height:84vh;display:flex;flex-direction:column">'+
-    '<div class="modal-hdr"><h3>📖 Role Code Rule Book</h3><button class="btn btn-ghost btn-sm" onclick="this.closest(\'.modal\').remove()">×</button></div>'+
-    '<div style="font-size:12px;color:var(--sub);margin-bottom:8px">60 รหัสจริงจาก 13 ทีม (01-18 MAY 2026) · คอลัมน์ "กลาง" = รหัสที่ระบบ normalize ให้ เพื่อให้รายงานอ่านตรงกันทุก pattern (ไม่กระทบการจัดคน)</div>'+
-    '<input class="input" placeholder="🔍 ค้นรหัส / ทีม / ความหมาย" style="margin-bottom:8px" oninput="document.querySelectorAll(\'#rbBody tr\').forEach(function(tr){if(tr.querySelector(\'td[colspan]\'))return;tr.style.display=tr.textContent.toLowerCase().indexOf(this.value.toLowerCase())>=0?\'\':\'none\';},this)">'+
-    '<div style="overflow-y:auto;flex:1"><table class="tbl"><thead><tr><th>รหัสดิบ</th><th>ชื่อเต็ม</th><th>กลาง</th><th>ทีมที่ใช้</th><th>หมายเหตุ</th></tr></thead><tbody id="rbBody">'+rows+'</tbody></table>'+
-    '<div style="font-size:11px;font-weight:700;margin:14px 0 6px">SYNONYMS — สิ่งที่ควร standardize</div>'+
-    '<table class="tbl"><thead><tr><th>ความหมาย</th><th>คำที่ใช้</th><th>อีกคำ</th><th>มาตรฐาน</th></tr></thead><tbody>'+synRows+'</tbody></table></div>'+
+  var v2Rows = ROLE_V1V2.map(function(s){
+    return '<tr><td>'+esc(s[0])+'</td><td style="font-size:11px;color:var(--sub)">'+esc(s[1])+'</td><td style="font-size:11px"><b>'+esc(s[2])+'</b></td></tr>';
+  }).join('');
+  var html = '<div class="modal on" onclick="if(event.target===this)this.remove()"><div class="modal-box" style="max-width:900px;max-height:86vh;display:flex;flex-direction:column">'+
+    '<div class="modal-hdr"><h3>📖 AOTGA Role Code Rule Book v2 · 55 codes</h3><button class="btn btn-ghost btn-sm" onclick="this.closest(\'.modal\').remove()">×</button></div>'+
+    '<div style="font-size:12px;color:var(--sub);margin-bottom:8px">รหัสทางการ AOTGA 55 รหัส / 12 หมวด · ระบบ normalize รหัสเดิมทุกทีม → ชุดนี้ (engine จัดคนไม่กระทบ)</div>'+
+    '<input class="input" placeholder="🔍 ค้นรหัส / ความหมาย / แผนก (เช่น Y, gate, premium, baggage)" style="margin-bottom:8px" oninput="document.querySelectorAll(\'#rbBody tr\').forEach(function(tr){if(tr.querySelector(\'td[colspan]\'))return;tr.style.display=tr.textContent.toLowerCase().indexOf(this.value.toLowerCase())>=0?\'\':\'none\';},this)">'+
+    '<div style="overflow-y:auto;flex:1"><table class="tbl"><thead><tr><th>Code</th><th>Definition</th><th>ความหมาย</th><th>Dept · Level</th><th>Note</th></tr></thead><tbody id="rbBody">'+rows+'</tbody></table>'+
+    '<div style="font-size:11px;font-weight:700;margin:14px 0 6px">SYNONYMS — รหัสเดิม → มาตรฐาน v2</div>'+
+    '<table class="tbl"><thead><tr><th>ความหมาย</th><th>เดิม (v1)</th><th>—</th><th>v2</th></tr></thead><tbody>'+synRows+'</tbody></table>'+
+    '<div style="font-size:11px;font-weight:700;margin:14px 0 6px">CHANGELOG v1 → v2</div>'+
+    '<table class="tbl"><thead><tr><th>เรื่อง</th><th>v1 (เดิม)</th><th>v2 (ทางการ)</th></tr></thead><tbody>'+v2Rows+'</tbody></table></div>'+
     '</div></div>';
   var el=document.createElement('div'); el.innerHTML=html; document.body.appendChild(el.firstChild);
 };

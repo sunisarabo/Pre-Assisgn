@@ -1100,25 +1100,45 @@ function arRoleOrder(code){ return AR_RULES[arBaseCode(code)] || AR_RULES.DEFAUL
 // Canonical role normaliser (mirrors Index.html normRole) — collapses any
 // team's raw role code to one canonical code+category for uniform
 // reporting across the 5 team patterns. Does not affect assignment.
-var ROLE_CAT = {SUP:'SUP',SOD:'SUP',FC:'CONTROL',GC:'CONTROL',GM:'CONTROL',
-  GK:'CONTROL',CT:'COUNTER',RF:'COUNTER',GA:'GATE',ARR:'ARRIVAL',INAD:'ARRIVAL',
-  CS:'CREW',PFD:'DOC',CIQ:'DOC',STBY:'OTHER',OJT:'TRAINEE',OTHER:'OTHER'};
-var ROLE_SYN = {SPVR:'SUP',SUP:'SUP',SOD:'SOD',ASM:'SUP',SM:'SUP',PSM:'SUP',
-  FC:'FC',CF:'FC',GC:'GC',GM:'GM',GK:'GK',FR:'GK',CT:'CT',C:'CT',H:'CT',
-  CTR:'CT',KSK:'CT',KIOSK:'CT',RF:'RF',G:'GA',GA:'GA',GATE:'GA',GB:'GA',
-  BDRP:'GA',BGO:'GA',D:'GA',ARR:'ARR',AC:'ARR',A:'ARR',TF:'ARR',BIR:'ARR',
-  BINGO:'ARR',DEBRIEF:'ARR',BUS:'ARR',INAD:'INAD',CS:'CS',CREW:'CS',
-  CREWSIGN:'CS',PFD:'PFD',FILE:'PFD',SUM:'PFD',APPS:'PFD',PSC:'PFD',
-  CIQ:'CIQ',STBY:'STBY',OJT:'OJT',TRN:'OJT',ASST:'OJT'};
+// Official AOTGA v2 normaliser (mirrors Index.html). Maps any legacy/
+// team raw code → one official v2 code + category. Reporting only —
+// does NOT affect assignment.
+var ROLE_V2CAT = {'F1/PRIO':'Counter — Premium','F2/PRIO':'Counter — Premium',
+  'W1/PRIO':'Counter — Premium','W2/PRIO':'Counter — Premium','J1/PRIO':'Counter — Premium',
+  'J2/PRIO':'Counter — Premium','WEB1':'Counter — Digital','WEB2':'Counter — Digital',
+  'Y1':'Counter — Economy','Y2':'Counter — Economy','Y3':'Counter — Economy','Y4':'Counter — Economy',
+  'Y5':'Counter — Economy','Y6':'Counter — Economy','Y7':'Counter — Economy','GC':'Gate',
+  'GC(INT)':'Gate','GA':'Gate','G-D':'Gate','G-I':'Gate','GBD':'Gate','G(B)':'Gate',
+  'ARR':'Arrival','AC':'Arrival','BGO':'Arrival','FR':'Flow Control','FC':'Flow Control',
+  'SOD':'Flow Control','TF/CIQ':'Escort','ESCT':'Escort','WEL':'Service','SD':'Service',
+  'FLW':'Service','BIR':'Service','POST1':'Service','CRW':'Crew Handling','DOC/CREWSIGN':'Crew Handling',
+  'DOC':'Admin','PFD':'Admin','APPS':'Admin','OJT':'Training','ASST':'Training','OTHER':'Other'};
+var ROLE_MIGRATE = {SPVR:'SOD',SUP:'SOD',SOD:'SOD',ASM:'SOD',SM:'SOD',PSM:'SOD',FC:'FC',
+  CF:'FC',FR:'FR',GC:'GC','GM(INT)':'GC(INT)','GC(INT)':'GC(INT)',GM:'GC',GK:'GA',G:'GA',
+  GA:'GA',GATE:'GA',GB:'GA',BDRP:'GA','G-D':'G-D','G-I':'G-I',GBD:'GBD',C1:'Y1',C2:'Y2',
+  C3:'Y3',C4:'Y4',C5:'Y5',C6:'Y6',C7:'Y7',CT1:'J1/PRIO',CT2:'W1/PRIO',CT3:'Y3',CT4:'Y4',
+  CT5:'Y5','CT-BG':'WEB1','CT-ECO':'Y1',CTR:'Y1',KSK:'WEB1',KIOSK:'WEB1',CS:'GA',RF:'SD',
+  ARR:'ARR',AC:'AC',BGO:'BGO',BINGO:'BGO',INAD:'TF/CIQ',CIQ:'TF/CIQ',TF:'TF/CIQ',ESCT:'ESCT',
+  WEL:'WEL',SD:'SD',FLW:'FLW',BIR:'BIR',POST1:'POST1',CRW:'CRW',CREW:'CRW',CREWSIGN:'CRW',
+  PFD:'PFD',DOC:'DOC',FILE:'PFD',SUM:'PFD',APPS:'APPS',PSC:'DOC',BUS:'GBD',DEBRIEF:'PFD',
+  OJT:'OJT',ASST:'ASST',TRN:'OJT',STBY:'POST1'};
 function normRole(raw){
   var s = String(raw||'').trim().toUpperCase();
-  if (!s) return {code:'OTHER',cat:'OTHER'};
+  if (!s) return {code:'-',cat:'Other'};
+  if (ROLE_V2CAT[s]) return {code:s, cat:ROLE_V2CAT[s]};
   s = s.replace(/^(KC|OZ|KE|9C|CA|CZ|FM|3U|HX|MH|QR|EK|TR|JQ|TK|AK|QZ|8M|SV|WK|WY|SQ|EY|SU|PG|CX|HB|ZF|G9|6E|QP|IT|IX|AI|DE|OM|FY|UO)\b[\/\-]/,'');
-  var prim = s.split(/[\/+]/)[0].trim();
-  var base = prim.replace(/\d+$/,'').replace(/[^A-Z]/g,'');
-  var code = ROLE_SYN[base] || ROLE_SYN[prim] || (ROLE_CAT[base]?base:null);
-  if (!code){ code = /^C\d|^CT|^H\d/.test(prim) ? 'CT' : (/^G\d|^G$/.test(prim) ? 'GA' : 'OTHER'); }
-  return {code:code, cat:ROLE_CAT[code]||'OTHER'};
+  if (ROLE_V2CAT[s]) return {code:s, cat:ROLE_V2CAT[s]};
+  var prim = s.split(/[\/+]/)[0].trim().replace(/\(.*\)/,'').replace(/\s+\d+$/,'');
+  var base = prim.replace(/\d+$/,'');
+  var mc = ROLE_MIGRATE[s] || ROLE_MIGRATE[prim] || ROLE_MIGRATE[base];
+  if (!mc){
+    if (/^[FWJ]\d/.test(prim)) mc = prim.charAt(0)+'1/PRIO';
+    else if (/^WEB/.test(prim)) mc = 'WEB1';
+    else if (/^[YHC]\d/.test(prim)) mc = 'Y1';
+    else if (/^G\d|^G$/.test(prim)) mc = 'GA';
+  }
+  if (mc && ROLE_V2CAT[mc]) return {code:mc, cat:ROLE_V2CAT[mc]};
+  return {code:(mc||s), cat:'Other'};
 }
 
 // Staged fill order (mirrors Index.html ROLE_GROUP): the human planner
