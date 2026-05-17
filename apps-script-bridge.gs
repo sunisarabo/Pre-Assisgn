@@ -1097,6 +1097,28 @@ var AR_RULES = {
 function arBaseCode(code){ return String(code||'').replace(/\d+$/,'').toUpperCase(); }
 function arRoleOrder(code){ return AR_RULES[arBaseCode(code)] || AR_RULES.DEFAULT; }
 
+// Canonical role normaliser (mirrors Index.html normRole) — collapses any
+// team's raw role code to one canonical code+category for uniform
+// reporting across the 5 team patterns. Does not affect assignment.
+var ROLE_CAT = {SUP:'SUP',SOD:'SUP',FC:'CONTROL',GC:'CONTROL',GM:'CONTROL',
+  GK:'CONTROL',CT:'COUNTER',RF:'COUNTER',GA:'GATE',ARR:'ARRIVAL',INAD:'ARRIVAL',
+  CS:'CREW',PFD:'DOC',CIQ:'DOC',STBY:'OTHER',OJT:'TRAINEE',OTHER:'OTHER'};
+var ROLE_SYN = {SPVR:'SUP',SUP:'SUP',SOD:'SOD',FC:'FC',CF:'FC',GC:'GC',GM:'GM',
+  GK:'GK',FR:'GK',CT:'CT',C:'CT',H:'CT',CTR:'CT',KSK:'CT',KIOSK:'CT',RF:'RF',
+  G:'GA',GA:'GA',GATE:'GA',GB:'GA',BDRP:'GA',BGO:'GA',ARR:'ARR',AC:'ARR',A:'ARR',
+  TF:'ARR',BIR:'ARR',INAD:'INAD',CS:'CS',CREW:'CS',PFD:'PFD',FILE:'PFD',SUM:'PFD',
+  CIQ:'CIQ',STBY:'STBY',OJT:'OJT',TRN:'OJT',ASST:'OJT'};
+function normRole(raw){
+  var s = String(raw||'').trim().toUpperCase();
+  if (!s) return {code:'OTHER',cat:'OTHER'};
+  s = s.replace(/^(KC|OZ|KE|9C|CA|CZ|FM|3U|HX|MH|QR|EK|TR|JQ|TK|AK|QZ|8M|SV|WK|WY|SQ|EY|SU|PG|CX|HB|ZF|G9|6E|QP|IT|IX|AI|DE|OM|FY|UO)\b[\/\-]/,'');
+  var prim = s.split(/[\/+]/)[0].trim();
+  var base = prim.replace(/\d+$/,'').replace(/[^A-Z]/g,'');
+  var code = ROLE_SYN[base] || ROLE_SYN[prim] || (ROLE_CAT[base]?base:null);
+  if (!code){ code = /^C\d|^CT|^H\d/.test(prim) ? 'CT' : (/^G\d|^G$/.test(prim) ? 'GA' : 'OTHER'); }
+  return {code:code, cat:ROLE_CAT[code]||'OTHER'};
+}
+
 // Staged fill order (mirrors Index.html ROLE_GROUP): the human planner
 // fills the duty supervisor first, then SNR control (FC/CF/GC/GM), then
 // the open counter/arrival/gate-agent pool. Lower rank = filled earlier.

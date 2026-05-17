@@ -479,6 +479,65 @@ var AR_CTG_COVERS_GATE = true;
 function arBaseCode(code){ return String(code||'').replace(/\d+$/,'').toUpperCase(); }
 function arRoleOrder(code){ return AR_RULES[arBaseCode(code)] || AR_RULES.DEFAULT; }
 
+/* ── CANONICAL ROLE / STATUS DICTIONARY (shared client+server) ──────────
+   Every team writes role codes its own way (FC, CF, C5/GC, KC/C3, H2,
+   G1, B1+GATE, SOD *CTR…). normRole() collapses any raw code to ONE
+   canonical role + category so dashboards/reports read uniformly across
+   all 5 team patterns. This documents the vocabulary — it does NOT
+   change the assignment engine. */
+var ROLE_DICT = {
+  SUP:{cat:'SUP',     th:'หัวหน้าเวร (Supervisor)'},
+  SOD:{cat:'SUP',     th:'Start-of-Day / ผู้ดูแลกะ'},
+  FC :{cat:'CONTROL', th:'Front Check-in / Flight Control'},
+  GC :{cat:'CONTROL', th:'Gate Coordinator'},
+  GM :{cat:'CONTROL', th:'Gate Master / Monitor'},
+  GK :{cat:'CONTROL', th:'Gate Keeper / Flight Release'},
+  CT :{cat:'COUNTER', th:'เคาน์เตอร์เช็คอิน (Counter)'},
+  GA :{cat:'GATE',    th:'Gate Agent / Boarding'},
+  ARR:{cat:'ARRIVAL', th:'รับเครื่อง / Arrival'},
+  CS :{cat:'CREW',    th:'Crew Sign / Crew handling'},
+  PFD:{cat:'DOC',     th:'Post/Pre-Flight Document'},
+  CIQ:{cat:'DOC',     th:'Customs / Immigration / Quarantine'},
+  INAD:{cat:'ARRIVAL',th:'Inadmissible passenger'},
+  RF :{cat:'COUNTER', th:'Refund desk'},
+  STBY:{cat:'OTHER',  th:'สำรอง (Standby)'},
+  OJT:{cat:'TRAINEE', th:'ฝึกงาน (On-Job Training)'},
+  OTHER:{cat:'OTHER', th:'อื่น ๆ / ไม่ระบุ'}
+};
+var ROLE_SYN = {SPVR:'SUP',SUP:'SUP',SOD:'SOD',FC:'FC',CF:'FC',GC:'GC',GM:'GM',
+  GK:'GK',FR:'GK',CT:'CT',C:'CT',H:'CT',CTR:'CT',KSK:'CT',KIOSK:'CT',RF:'RF',
+  G:'GA',GA:'GA',GATE:'GA',GB:'GA',BDRP:'GA',BGO:'GA',ARR:'ARR',AC:'ARR',A:'ARR',
+  TF:'ARR',BIR:'ARR',INAD:'INAD',CS:'CS',CREW:'CS',PFD:'PFD',FILE:'PFD',
+  SUM:'PFD',CIQ:'CIQ',STBY:'STBY',OJT:'OJT',TRN:'OJT',ASST:'OJT'};
+// raw → {code,cat,label}. Strips carrier prefix, takes primary of a
+// compound (/ or +), strips trailing digits, maps synonyms.
+function normRole(raw){
+  var s = String(raw||'').trim().toUpperCase();
+  if (!s) return {code:'OTHER',cat:'OTHER',label:'-'};
+  s = s.replace(/^(KC|OZ|KE|9C|CA|CZ|FM|3U|HX|MH|QR|EK|TR|JQ|TK|AK|QZ|8M|SV|WK|WY|SQ|EY|SU|PG|CX|HB|ZF|G9|6E|QP|IT|IX|AI|DE|OM|FY|UO)\b[\/\-]/,'');
+  var prim = s.split(/[\/+]/)[0].trim();
+  var base = prim.replace(/\d+$/,'').replace(/[^A-Z]/g,'');
+  var code = ROLE_SYN[base] || ROLE_SYN[prim] || (ROLE_DICT[base]?base:null);
+  if (!code){
+    if (/^C\d|^CT|^H\d/.test(prim)) code='CT';
+    else if (/^G\d|^G$/.test(prim)) code='GA';
+    else code='OTHER';
+  }
+  var d = ROLE_DICT[code] || ROLE_DICT.OTHER;
+  return {code:code, cat:d.cat, label:d.th};
+}
+function normStatus(raw){
+  var info = lookupShift(raw);
+  if (!info) return 'EMPTY';
+  if (info.kind==='WORK') return info.isOT?'OT':'WORK';
+  if (info.kind==='OFF')  return 'OFF';
+  if (info.kind==='OT')   return 'OT-OFF';
+  if (info.kind==='LEAVE')return 'LEAVE';
+  if (info.kind==='TRN')  return 'TRAINING';
+  if (info.kind==='SWAP') return 'SWAP';
+  return 'OTHER';
+}
+
 /* Eligibility: position must appear in the role's rule list */
 function rolePosOK(code, pos){ return arRoleOrder(code).indexOf(pos) >= 0; }
 
@@ -1016,7 +1075,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'll-client-v24-2026-05-16';
+var BUILD = 'role-dict-v25-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
@@ -2113,7 +2172,8 @@ function renderTeamAssign() {
       });
       var cls = roles.length ? 'ta-cell has' : 'ta-cell';
       var chips = roles.map(function(r){
-        return '<span class="ta-rcode" onclick="event.stopPropagation();removeRole(\''+fkey+'\',\''+r+'\',\''+s.i+'\')" title="Click × to remove">'+esc(r)+'<span class="ta-x">×</span></span>';
+        var nr = normRole(r);
+        return '<span class="ta-rcode" onclick="event.stopPropagation();removeRole(\''+fkey+'\',\''+r+'\',\''+s.i+'\')" title="'+esc(r+' → '+nr.code+' · '+nr.label+' (คลิก × เพื่อลบ)')+'">'+esc(r)+'<span class="ta-x">×</span></span>';
       }).join('');
       var addBtn = '<span class="ta-add" onclick="event.stopPropagation();addRoleToPerson(\''+fkey+'\',\''+s.i+'\')" title="Add code">+</span>';
       var tip = roles.length ? roles.length+' codes: '+roles.join(', ')+' · click chip × to remove · + to add' : 'Click + to assign';
@@ -2689,6 +2749,39 @@ window.importLL = async function(force){
   }
 };
 
+// Standard role / status code reference — the single source of truth so
+// daily reports read uniformly across every team's own code style.
+window.showRoleCodes = function(){
+  var synOf = {};
+  Object.keys(ROLE_SYN).forEach(function(k){
+    var c = ROLE_SYN[k]; (synOf[c] = synOf[c] || []).push(k);
+  });
+  var catOrder = ['SUP','CONTROL','COUNTER','GATE','ARRIVAL','CREW','DOC','TRAINEE','OTHER'];
+  var catTh = {SUP:'หัวหน้า',CONTROL:'ควบคุม',COUNTER:'เคาน์เตอร์',GATE:'เกต',ARRIVAL:'รับเครื่อง',CREW:'ลูกเรือ',DOC:'เอกสาร',TRAINEE:'ฝึกงาน',OTHER:'อื่นๆ'};
+  var rows = '';
+  catOrder.forEach(function(cat){
+    Object.keys(ROLE_DICT).forEach(function(code){
+      if (ROLE_DICT[code].cat !== cat) return;
+      var syn = (synOf[code]||[]).filter(function(x){return x!==code;});
+      rows += '<tr><td><span class="badge badge-brand">'+esc(code)+'</span></td>'+
+        '<td style="font-size:11px;color:var(--sub)">'+esc(catTh[cat]||cat)+'</td>'+
+        '<td>'+esc(ROLE_DICT[code].th)+'</td>'+
+        '<td style="font-size:11px;color:var(--sub)">'+esc(syn.join(', ')||'—')+'</td></tr>';
+    });
+  });
+  var st = [['WORK','เข้างานปกติ (กะ/ช่วงเวลา)'],['OT','กะ OT (>8 ชม.)'],['OFF','วันหยุด (X/OFF)'],
+    ['OT-OFF','XX = OT-off'],['LEAVE','ลา (VAC/SICK/SL/BL/AL)'],['TRAINING','อบรม (TRN)'],['SWAP','สลับเวร (SW)']];
+  var stRows = st.map(function(s){return '<tr><td><span class="badge">'+esc(s[0])+'</span></td><td>'+esc(s[1])+'</td></tr>';}).join('');
+  var html = '<div class="modal on" onclick="if(event.target===this)this.remove()"><div class="modal-box" style="max-width:720px;max-height:82vh;display:flex;flex-direction:column">'+
+    '<div class="modal-hdr"><h3>📖 รหัสมาตรฐาน Role / Status</h3><button class="btn btn-ghost btn-sm" onclick="this.closest(\'.modal\').remove()">×</button></div>'+
+    '<div style="font-size:12px;color:var(--sub);margin-bottom:8px">ทุกทีมเขียนรหัสคนละแบบ — ตารางนี้คือ "รหัสกลาง" ที่ระบบ map ให้ เพื่อให้รายงาน/แดชบอร์ดอ่านตรงกันทุก pattern (ไม่กระทบการจัดคน)</div>'+
+    '<div style="overflow-y:auto;flex:1"><table class="tbl"><thead><tr><th>รหัสกลาง</th><th>กลุ่ม</th><th>ความหมาย</th><th>รหัสทีมต่างๆ ที่ map เข้า</th></tr></thead><tbody>'+rows+'</tbody></table>'+
+    '<div style="font-size:11px;font-weight:700;margin:14px 0 6px">STATUS (สถานะกะ)</div>'+
+    '<table class="tbl"><tbody>'+stRows+'</tbody></table></div>'+
+    '</div></div>';
+  var el=document.createElement('div'); el.innerHTML=html; document.body.appendChild(el.firstChild);
+};
+
 function renderMaster() {
   var team = state.team;
   var staff = getStaffByTeam(team);
@@ -2876,6 +2969,7 @@ function renderSources() {
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <button class="btn btn-secondary btn-sm" onclick="importRosterDrive(false)" title="กะผู้โดยสาร (PSA) — ไม่ทับของเดิม">📥 Roster (PSA)</button>
         <button class="btn btn-secondary btn-sm" onclick="importLL(false)" title="ไฟล์ LL ติดตามสัมภาระ — สร้างรหัส LL-NNN อัตโนมัติ">🧳 Import LL</button>
+        <button class="btn btn-ghost btn-sm" onclick="showRoleCodes()" title="พจนานุกรมรหัส role/status มาตรฐาน">📖 Role Codes</button>
         <span style="font-size:11px;color:var(--sub);margin-left:6px">LL: รหัสอัตโนมัติ LL-NNN · ทีม LL · กะเป็นช่วงเวลา (1000-1900)</span>
       </div>
     </div>
