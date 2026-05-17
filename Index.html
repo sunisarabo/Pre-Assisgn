@@ -504,11 +504,13 @@ var ROLE_DICT = {
   OJT:{cat:'TRAINEE', th:'ฝึกงาน (On-Job Training)'},
   OTHER:{cat:'OTHER', th:'อื่น ๆ / ไม่ระบุ'}
 };
-var ROLE_SYN = {SPVR:'SUP',SUP:'SUP',SOD:'SOD',FC:'FC',CF:'FC',GC:'GC',GM:'GM',
-  GK:'GK',FR:'GK',CT:'CT',C:'CT',H:'CT',CTR:'CT',KSK:'CT',KIOSK:'CT',RF:'RF',
-  G:'GA',GA:'GA',GATE:'GA',GB:'GA',BDRP:'GA',BGO:'GA',ARR:'ARR',AC:'ARR',A:'ARR',
-  TF:'ARR',BIR:'ARR',INAD:'INAD',CS:'CS',CREW:'CS',PFD:'PFD',FILE:'PFD',
-  SUM:'PFD',CIQ:'CIQ',STBY:'STBY',OJT:'OJT',TRN:'OJT',ASST:'OJT'};
+var ROLE_SYN = {SPVR:'SUP',SUP:'SUP',SOD:'SOD',ASM:'SUP',SM:'SUP',PSM:'SUP',
+  FC:'FC',CF:'FC',GC:'GC',GM:'GM',GK:'GK',FR:'GK',CT:'CT',C:'CT',H:'CT',
+  CTR:'CT',KSK:'CT',KIOSK:'CT',RF:'RF',G:'GA',GA:'GA',GATE:'GA',GB:'GA',
+  BDRP:'GA',BGO:'GA',D:'GA',ARR:'ARR',AC:'ARR',A:'ARR',TF:'ARR',BIR:'ARR',
+  BINGO:'ARR',DEBRIEF:'ARR',BUS:'ARR',INAD:'INAD',CS:'CS',CREW:'CS',
+  CREWSIGN:'CS',PFD:'PFD',FILE:'PFD',SUM:'PFD',APPS:'PFD',PSC:'PFD',
+  CIQ:'CIQ',STBY:'STBY',OJT:'OJT',TRN:'OJT',ASST:'OJT'};
 // raw → {code,cat,label}. Strips carrier prefix, takes primary of a
 // compound (/ or +), strips trailing digits, maps synonyms.
 function normRole(raw){
@@ -537,6 +539,10 @@ function normStatus(raw){
   if (info.kind==='SWAP') return 'SWAP';
   return 'OTHER';
 }
+/* Authoritative Role Code Rule Book (60 codes from 13 teams, 01-18 MAY
+   2026). The single reference shown in 📖 Role Codes. */
+var ROLE_BOOK = [{"c":"SPVR","f":"Supervisor","cat":"Supervisory","tm":"SU, WYWK, TR, KE, AKQZ","ex":"SPVR / SPVR C / SPVR G","nt":"หัวหน้าทีมประจำกะ ไม่ลง position จริง"},{"c":"SUP","f":"Supervisor (variant)","cat":"Supervisory","tm":"QR, WYWK","ex":"SUP","nt":"Synonym ของ SPVR (QR/WYWK ใช้)"},{"c":"ASM","f":"Asst Service Manager","cat":"Supervisory","tm":"WYWK","ex":"ASM","nt":"ผู้ช่วยผจก. ฝ่ายบริการ"},{"c":"SM","f":"Service Manager","cat":"Supervisory","tm":"WYWK","ex":"SM","nt":"ผจก. ฝ่ายบริการ ระดับสูงกว่า ASM"},{"c":"GM","f":"Gate Master / Manager","cat":"Supervisory","tm":"TK, SQ, CHN, EY, PG, QR","ex":"GM / GM(INT) / GM (DOM)","nt":"ผู้ดูแล gate ระดับ supervisor"},{"c":"PSM","f":"Pax Service Manager","cat":"Supervisory","tm":"TK","ex":"PSM","nt":"เฉพาะ TK"},{"c":"FC","f":"Front Check-in","cat":"Counter","tm":"WYWK, TK, TR, SQ, CHN, EY, KE, PG, QR","ex":"FC / FC+J1 / FC/INAD","nt":"ยืน counter ด้านหน้าสุด"},{"c":"CF","f":"Counter Front","cat":"Counter","tm":"JQ, AKQZ, CHARTER","ex":"CF/PFD / CF/C","nt":"Synonym ของ FC (JQ ใช้แทน FC)"},{"c":"C1","f":"Counter #1","cat":"Counter","tm":"KE, SQ, CHN, AKQZ, WYWK, QR","ex":"C1 / FC/C1 / C1/RF","nt":"Counter เลขที่ 1"},{"c":"C2-C6","f":"Counter #2-#6","cat":"Counter","tm":"KE, SQ, CHN, AKQZ, WYWK, QR","ex":"C2/C3/C4/C5/C6","nt":"Counter เลขที่ 2-6"},{"c":"CT1-CT5","f":"Counter Type 1-5","cat":"Counter","tm":"TK, SQ, CHN, QR","ex":"CT1/CT2/CT3/CT4/CT5","nt":"Counter แยกตาม class"},{"c":"CT-BG DRP","f":"Bag Drop Counter","cat":"Counter","tm":"JQ","ex":"CT-BG DRP","nt":"Counter เฉพาะ bag drop"},{"c":"CT-ECO","f":"Economy Counter","cat":"Counter","tm":"JQ","ex":"CT-ECO/G","nt":"Counter Economy + gate"},{"c":"CS","f":"Check-in Start","cat":"Counter","tm":"JQ, TK, SQ, CHN, EY, PG, QR","ex":"CS / CS627","nt":"เปิด counter ครั้งแรกของ flight"},{"c":"RF","f":"Refund","cat":"Counter","tm":"WYWK","ex":"C1/RF","nt":"Counter รับ refund/rebooking"},{"c":"GC","f":"Gate Coordinator","cat":"Gate","tm":"WYWK, JQ, TR, KE, AKQZ, CHARTER","ex":"GC / GC/F","nt":"ผู้ประสาน gate"},{"c":"GK","f":"Gate Keeper","cat":"Gate","tm":"JQ, TK, SQ, CHN, KE, QR","ex":"GK / FC/GK","nt":"ตรวจ boarding pass ที่ gate"},{"c":"G","f":"Gate Agent (generic)","cat":"Gate","tm":"ทุกทีม","ex":"G / C5/G","nt":"Boarding gate agent"},{"c":"G1","f":"Gate 1","cat":"Gate","tm":"TR","ex":"G1","nt":"Gate stand #1 (TR)"},{"c":"G2","f":"Gate 2","cat":"Gate","tm":"SU, TR","ex":"G2","nt":"Gate stand #2"},{"c":"AC","f":"Arrival Coordinator","cat":"Gate/Arr","tm":"WYWK, TK, TR, CHN","ex":"AC / C/AC","nt":"ประสานงานขาเข้า"},{"c":"GATE","f":"Gate duty","cat":"Gate","tm":"SU, WYWK, TK, SQ, EY, PG, AKQZ","ex":"GATE / GATE 417","nt":"Generic gate role"},{"c":"GB","f":"Gate Boarding","cat":"Gate","tm":"SU, PG","ex":"GB / GB*","nt":"SU/PG — boarding final phase"},{"c":"GM (INT)","f":"Gate Master Intl","cat":"Gate","tm":"PG","ex":"GM (INT)","nt":"PG — gate ระหว่างประเทศ"},{"c":"D / D-B","f":"Departure / Departure-B","cat":"Gate","tm":"PG","ex":"D / D-B","nt":"PG — departure controller"},{"c":"ARR","f":"Arrival service","cat":"Arrival","tm":"ทุกทีมยกเว้น SU","ex":"ARR / ARR+BINGO","nt":"Service ขาเข้า"},{"c":"PFD","f":"Post-Flight Document","cat":"Arrival","tm":"SU, JQ, TK, SQ, CHN, EY, QR","ex":"PFD / CF/PFD","nt":"เอกสารหลังเครื่องออก"},{"c":"INAD","f":"Inadmissible passenger","cat":"Arrival","tm":"TK","ex":"FC/INAD","nt":"ผดส.ถูกปฏิเสธ ส่งกลับ"},{"c":"BINGO","f":"Final flight count","cat":"Arrival","tm":"EY","ex":"ARR+BINGO","nt":"EY — final headcount"},{"c":"DEBRIEF","f":"Post-flight debrief","cat":"Arrival","tm":"EY","ex":"B4+DEBRIEF","nt":"ประชุมสรุปหลัง flight"},{"c":"BUS","f":"Bus / Apron transport","cat":"Arrival","tm":"CHN","ex":"BUS","nt":"รถบัสรับ ผดส.จาก gate"},{"c":"SOD","f":"Service On Duty","cat":"Admin","tm":"JQ, TK, SQ, CHN, EY, CHARTER, KE","ex":"SOD / SOD/FC","nt":"เปิดบริการเริ่มกะ"},{"c":"CREW","f":"Crew handling","cat":"Admin","tm":"TK, SQ, EY, KE, PG, AKQZ","ex":"CREW","nt":"รับ-ส่งลูกเรือ"},{"c":"CREWSIGN","f":"Crew sign-in","cat":"Admin","tm":"ADMIN DOC, PORTER","ex":"CREWSIGN (0500-0530)","nt":"เซ็นชื่อลูกเรือก่อนขึ้นเครื่อง"},{"c":"APPS","f":"APPS document","cat":"Admin","tm":"ADMIN DOC","ex":"APPS+PSC (1000-1100)","nt":"Advance Passenger Processing"},{"c":"PSC","f":"Passenger Service Charge","cat":"Admin","tm":"ADMIN DOC","ex":"APPS/PSC","nt":"ค่าธรรมเนียม PSC"},{"c":"CIQ","f":"Customs/Immig/Quarantine","cat":"Admin","tm":"PG, CHARTER","ex":"CIQ","nt":"ผ่านด่าน CIQ"},{"c":"H2-H6","f":"Check-in counter H2-H6","cat":"Station","tm":"SU","ex":"H2..H6","nt":"SU — counter row H"},{"c":"G2-G12","f":"Gate position G2-G12","cat":"Station","tm":"SU","ex":"G2..G12","nt":"SU — gate stand 2-12"},{"c":"B1-B4","f":"Boarding station B1-B4","cat":"Station","tm":"EY","ex":"B1+GATE","nt":"EY — boarding station"},{"c":"J1-J3","f":"J-class station","cat":"Station","tm":"EY","ex":"FC+J1","nt":"EY — J-class service"},{"c":"Y1-Y3","f":"Y-class / arrival","cat":"Station","tm":"EY","ex":"Y1+STATIONARY","nt":"EY — Y-class/arrival"},{"c":"STATIONARY","f":"Stationary post","cat":"Station","tm":"EY","ex":"B3+STATIONARY","nt":"EY — ประจำจุด"},{"c":"WEL GST","f":"Welcome Guest","cat":"Station","tm":"EY","ex":"WEL GST+GATE","nt":"EY — ต้อนรับ premium"},{"c":"OFF","f":"Day off","cat":"Status","tm":"ทุกทีม","ex":"OFF / OFF/KC","nt":"วันหยุดประจำสัปดาห์"},{"c":"X","f":"Off (alt)","cat":"Status","tm":"WYWK, KE, JQ, TK","ex":"X","nt":"Synonym ของ OFF"},{"c":"XX","f":"Double off / OT off","cat":"Status","tm":"EY, TR, KE","ex":"XX","nt":"ลาเต็มวัน/OFF แต่มา OT"},{"c":"VAC","f":"Vacation","cat":"Status","tm":"ทุกทีม","ex":"VAC","nt":"ลาพักร้อน"},{"c":"SL","f":"Sick Leave","cat":"Status","tm":"PORTER","ex":"SL","nt":"ลาป่วย"},{"c":"OT","f":"Overtime (เวลา)","cat":"Status","tm":"ทุกทีม","ex":"07-12 / 14-22","nt":"ระบุช่วงเวลา OT"},{"c":"OTX","f":"OT eXtension","cat":"Status","tm":"SU","ex":"MIRANTEE OTX","nt":"OT ต่อเนื่อง"},{"c":"OJT","f":"On-the-Job Training","cat":"Status","tm":"WYWK, EY, CHARTER","ex":"OJT / OJT SOD","nt":"trainee สังเกตการณ์"},{"c":"STBY","f":"Standby","cat":"Status","tm":"CHARTER","ex":"STBY","nt":"พร้อมเรียกใช้งาน"},{"c":"ZF","f":"Contractor tag","cat":"Status","tm":"SU","ex":"TASSANEE ZF","nt":"SU — contractor/outsource"},{"c":"KC","f":"Air Astana code-share","cat":"Carrier","tm":"SU, KE","ex":"OFF/KC","nt":"KE-Astana code-share"},{"c":"OZ","f":"Asiana code-share","cat":"Carrier","tm":"KE","ex":"OZ747","nt":"KE-Asiana code-share"},{"c":"9C","f":"Spring Airlines","cat":"Carrier","tm":"CHN","ex":"9C8781","nt":"CHN handles 9C"},{"c":"3U","f":"Sichuan Airlines","cat":"Carrier","tm":"CHN","ex":"3U3931","nt":"CHN handles 3U"},{"c":"6E","f":"IndiGo","cat":"Carrier","tm":"TR","ex":"6E1071","nt":"TR handles 6E"},{"c":"QP","f":"Akasa Air","cat":"Carrier","tm":"TR","ex":"QP618","nt":"TR handles QP"}];
+var SYN_STD = [["Front Check-in","FC (10 ทีม)","CF (JQ,AKQZ,CHARTER)","→ FC"],["Supervisor","SPVR (5 ทีม)","SUP (QR,WYWK)","→ SPVR"],["Day off","OFF","X / XX","→ OFF"],["Gate duty","GATE","G / GM / GB","→ G ทั่วไป, GATE+# เจาะจง"],["Counter #","C1-C6","CT1-CT5 / CT-BG","→ C# ลำดับ, CT# ตาม class"],["On-duty start","SOD","ASM / SM","→ SOD"],["OT marker","HH-HH ในคอลัมน์ OT","OTX / RE col","→ OT column (HH-HH)"]];
 
 /* Eligibility: position must appear in the role's rule list */
 function rolePosOK(code, pos){ return arRoleOrder(code).indexOf(pos) >= 0; }
@@ -1075,7 +1081,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'role-dict-v25-2026-05-16';
+var BUILD = 'rulebook-v26-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
@@ -2752,32 +2758,31 @@ window.importLL = async function(force){
 // Standard role / status code reference — the single source of truth so
 // daily reports read uniformly across every team's own code style.
 window.showRoleCodes = function(){
-  var synOf = {};
-  Object.keys(ROLE_SYN).forEach(function(k){
-    var c = ROLE_SYN[k]; (synOf[c] = synOf[c] || []).push(k);
-  });
-  var catOrder = ['SUP','CONTROL','COUNTER','GATE','ARRIVAL','CREW','DOC','TRAINEE','OTHER'];
-  var catTh = {SUP:'หัวหน้า',CONTROL:'ควบคุม',COUNTER:'เคาน์เตอร์',GATE:'เกต',ARRIVAL:'รับเครื่อง',CREW:'ลูกเรือ',DOC:'เอกสาร',TRAINEE:'ฝึกงาน',OTHER:'อื่นๆ'};
+  var cats = ['Supervisory','Counter','Gate','Gate/Arr','Arrival','Admin','Station','Status','Carrier'];
   var rows = '';
-  catOrder.forEach(function(cat){
-    Object.keys(ROLE_DICT).forEach(function(code){
-      if (ROLE_DICT[code].cat !== cat) return;
-      var syn = (synOf[code]||[]).filter(function(x){return x!==code;});
-      rows += '<tr><td><span class="badge badge-brand">'+esc(code)+'</span></td>'+
-        '<td style="font-size:11px;color:var(--sub)">'+esc(catTh[cat]||cat)+'</td>'+
-        '<td>'+esc(ROLE_DICT[code].th)+'</td>'+
-        '<td style="font-size:11px;color:var(--sub)">'+esc(syn.join(', ')||'—')+'</td></tr>';
+  cats.forEach(function(cat){
+    var grp = ROLE_BOOK.filter(function(r){return r.cat===cat;});
+    if (!grp.length) return;
+    rows += '<tr><td colspan="5" style="background:var(--bg2);font-weight:700;font-size:11px;text-transform:uppercase">'+esc(cat)+' ('+grp.length+')</td></tr>';
+    grp.forEach(function(r){
+      var canon = normRole(r.c);
+      rows += '<tr><td><span class="badge badge-brand">'+esc(r.c)+'</span></td>'+
+        '<td>'+esc(r.f)+'</td>'+
+        '<td style="font-size:11px"><span class="badge">'+esc(canon.code)+'</span></td>'+
+        '<td style="font-size:11px;color:var(--sub)">'+esc(r.tm)+'</td>'+
+        '<td style="font-size:11px;color:var(--sub)">'+esc(r.nt)+(r.ex?(' · ตัวอย่าง: '+r.ex):'')+'</td></tr>';
     });
   });
-  var st = [['WORK','เข้างานปกติ (กะ/ช่วงเวลา)'],['OT','กะ OT (>8 ชม.)'],['OFF','วันหยุด (X/OFF)'],
-    ['OT-OFF','XX = OT-off'],['LEAVE','ลา (VAC/SICK/SL/BL/AL)'],['TRAINING','อบรม (TRN)'],['SWAP','สลับเวร (SW)']];
-  var stRows = st.map(function(s){return '<tr><td><span class="badge">'+esc(s[0])+'</span></td><td>'+esc(s[1])+'</td></tr>';}).join('');
-  var html = '<div class="modal on" onclick="if(event.target===this)this.remove()"><div class="modal-box" style="max-width:720px;max-height:82vh;display:flex;flex-direction:column">'+
-    '<div class="modal-hdr"><h3>📖 รหัสมาตรฐาน Role / Status</h3><button class="btn btn-ghost btn-sm" onclick="this.closest(\'.modal\').remove()">×</button></div>'+
-    '<div style="font-size:12px;color:var(--sub);margin-bottom:8px">ทุกทีมเขียนรหัสคนละแบบ — ตารางนี้คือ "รหัสกลาง" ที่ระบบ map ให้ เพื่อให้รายงาน/แดชบอร์ดอ่านตรงกันทุก pattern (ไม่กระทบการจัดคน)</div>'+
-    '<div style="overflow-y:auto;flex:1"><table class="tbl"><thead><tr><th>รหัสกลาง</th><th>กลุ่ม</th><th>ความหมาย</th><th>รหัสทีมต่างๆ ที่ map เข้า</th></tr></thead><tbody>'+rows+'</tbody></table>'+
-    '<div style="font-size:11px;font-weight:700;margin:14px 0 6px">STATUS (สถานะกะ)</div>'+
-    '<table class="tbl"><tbody>'+stRows+'</tbody></table></div>'+
+  var synRows = SYN_STD.map(function(s){
+    return '<tr><td>'+esc(s[0])+'</td><td style="font-size:11px">'+esc(s[1])+'</td><td style="font-size:11px">'+esc(s[2])+'</td><td><b>'+esc(s[3])+'</b></td></tr>';
+  }).join('');
+  var html = '<div class="modal on" onclick="if(event.target===this)this.remove()"><div class="modal-box" style="max-width:860px;max-height:84vh;display:flex;flex-direction:column">'+
+    '<div class="modal-hdr"><h3>📖 Role Code Rule Book</h3><button class="btn btn-ghost btn-sm" onclick="this.closest(\'.modal\').remove()">×</button></div>'+
+    '<div style="font-size:12px;color:var(--sub);margin-bottom:8px">60 รหัสจริงจาก 13 ทีม (01-18 MAY 2026) · คอลัมน์ "กลาง" = รหัสที่ระบบ normalize ให้ เพื่อให้รายงานอ่านตรงกันทุก pattern (ไม่กระทบการจัดคน)</div>'+
+    '<input class="input" placeholder="🔍 ค้นรหัส / ทีม / ความหมาย" style="margin-bottom:8px" oninput="document.querySelectorAll(\'#rbBody tr\').forEach(function(tr){if(tr.querySelector(\'td[colspan]\'))return;tr.style.display=tr.textContent.toLowerCase().indexOf(this.value.toLowerCase())>=0?\'\':\'none\';},this)">'+
+    '<div style="overflow-y:auto;flex:1"><table class="tbl"><thead><tr><th>รหัสดิบ</th><th>ชื่อเต็ม</th><th>กลาง</th><th>ทีมที่ใช้</th><th>หมายเหตุ</th></tr></thead><tbody id="rbBody">'+rows+'</tbody></table>'+
+    '<div style="font-size:11px;font-weight:700;margin:14px 0 6px">SYNONYMS — สิ่งที่ควร standardize</div>'+
+    '<table class="tbl"><thead><tr><th>ความหมาย</th><th>คำที่ใช้</th><th>อีกคำ</th><th>มาตรฐาน</th></tr></thead><tbody>'+synRows+'</tbody></table></div>'+
     '</div></div>';
   var el=document.createElement('div'); el.innerHTML=html; document.body.appendChild(el.firstChild);
 };
