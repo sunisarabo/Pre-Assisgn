@@ -994,7 +994,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'import-safe-conflict-v20-2026-05-16';
+var BUILD = 'roster-edit-tools-v21-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
@@ -2391,8 +2391,10 @@ function renderRoster() {
   }
   return `<div class="phdr"><div><h2>🗓️ Monthly Roster</h2><div class="sub">${TEAM_LABELS[team]} (${team}) · ${y}-${p2(m+1)} · ${staff.length} staff · ${teamTotal}h total · ${teamOTHours}h OT · ${teamViolations} weekly violations</div></div>
     <div><select class="select" onchange="state.team=this.value;render();" style="width:auto">${deptTeams(state.dept).map(function(t){return '<option value="'+t+'"'+(team===t?' selected':'')+'>'+t+'</option>';}).join('')}</select>
-    <button class="btn btn-secondary btn-sm" onclick="importRosterDrive()" style="margin-left:8px" title="อ่านกะจริงจากไฟล์ Roster ใน Google Drive">📥 Import Drive</button>
-    <button class="btn btn-primary btn-sm" onclick="rosterFill()" style="margin-left:8px" title="สร้างกะจำลอง (สำหรับทดสอบเท่านั้น)">Auto Fill</button></div></div>
+    <button class="btn btn-secondary btn-sm" onclick="importRosterDrive(false)" style="margin-left:8px" title="ดึงกะจริงจาก Drive — เฉพาะช่องว่าง ไม่ทับของเดิม">📥 Import</button>
+    <button class="btn btn-secondary btn-sm" onclick="importRosterDrive(true)" style="margin-left:6px" title="ดึงกะจริงจาก Drive ทับของเดิมทั้งหมด (ยืนยันก่อน)">🔁 Replace</button>
+    <button class="btn btn-secondary btn-sm" onclick="rosterBulk()" style="margin-left:6px" title="เคลียร์ / ตั้งโค้ดเป็นช่วงวันที่ทั้งทีม">🛠 Bulk</button>
+    <button class="btn btn-primary btn-sm" onclick="rosterFill()" style="margin-left:6px" title="สร้างกะจำลอง (สำหรับทดสอบเท่านั้น)">Auto Fill</button></div></div>
   ${alertBanner}
   <div style="font-size:11px;color:var(--sub);margin:0 0 8px 4px">💡 Click cell → set shift · Click <b>Wk OT</b> column → see weekly breakdown · 🔴 row = OT violation (>36h/week)</div>
   <div class="roster-wrap"><table class="roster">
@@ -2546,26 +2548,94 @@ window.rosterFill = function(){var team=state.team==='ALL'?'EK':state.team;var d
 // the grid + maps employee-id → team via the staff master) and merge it
 // into state.roster, overwriting synthetic codes. In-memory + lsSave;
 // independent of the (currently failing) roster-save path.
-window.importRosterDrive = async function(){
-  toast('กำลังอ่าน Roster จริงจาก Drive…');
+window.importRosterDrive = async function(force){
+  if (force && !confirm('Replace from Drive จะ "ทับ" กะที่มีอยู่/แก้ manual ไว้ ด้วยข้อมูลจากไฟล์ Roster จริงทั้งหมด — ยืนยัน?')) return;
+  toast(force?'กำลังดึงทับจาก Drive…':'กำลังอ่าน Roster จริงจาก Drive…');
   try {
     var d = await gsRun('importRosterFromDrive', {});
     if (!d || d.error) throw new Error(d && d.error ? d.error : 'no response');
-    var cells = d.cells || [], n = 0, skipped = 0;
-    // Non-destructive: never overwrite a cell that already has a value
-    // (manual edit / earlier data) — only fill empties, like Auto Fill.
+    var cells = d.cells || [], n = 0, skipped = 0, replaced = 0;
     cells.forEach(function(c){
       if (!c || !c.key) return;
-      if (state.roster[c.key]){ skipped++; return; }
+      if (state.roster[c.key]){
+        if (!force){ skipped++; return; }     // non-destructive: keep existing
+        if (state.roster[c.key] !== c.code) replaced++;
+      }
       state.roster[c.key] = c.code; n++;
     });
     lsSave();
     render();
-    toast('นำเข้า '+n+' กะใหม่ · ข้ามของเดิม '+skipped+' · staff ตรง '+d.staffMatched+
+    toast((force?'ทับ '+replaced+' · ':'')+'นำเข้า '+n+' กะ'+(force?'':'ใหม่')+
+          (force?'':' · ข้ามของเดิม '+skipped)+' · staff ตรง '+d.staffMatched+
           ' · id ไม่ตรง '+d.unmatched+(d.sheets&&d.sheets.length?(' · '+d.sheets.length+' แท็บ'):''));
   } catch(e){
     toast('Import ล้มเหลว: '+e.message);
   }
+};
+
+// Bulk tools: clear or set a date range for a team in one go.
+window.rosterBulk = function(){
+  var team = state.team==='ALL'?'EK':state.team;
+  var dd = new Date(state.date), y=dd.getFullYear(), m=dd.getMonth();
+  var days = new Date(y, m+1, 0).getDate();
+  var codes = Object.keys(SHIFT_DB.shifts).sort();
+  var html = '<div class="modal on" onclick="if(event.target===this)this.remove()"><div class="modal-box" style="max-width:560px">'+
+    '<div class="modal-hdr"><h3>🛠 Bulk Tools — ทีม '+esc(team)+' · '+(m+1)+'/'+y+'</h3><button class="btn btn-ghost btn-sm" onclick="this.closest(\'.modal\').remove()">×</button></div>'+
+    '<div style="font-size:12px;color:var(--sub);margin-bottom:10px">ทำกับพนักงานทุกคนของทีม '+esc(team)+' ในช่วงวันที่ที่เลือก</div>'+
+    '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:12px">'+
+      '<div><label style="font-size:11px;color:var(--sub);display:block">วันเริ่ม</label><input class="input" id="bkFrom" type="number" min="1" max="'+days+'" value="1" style="width:80px"></div>'+
+      '<div><label style="font-size:11px;color:var(--sub);display:block">วันสิ้นสุด</label><input class="input" id="bkTo" type="number" min="1" max="'+days+'" value="'+days+'" style="width:80px"></div>'+
+      '<div><label style="font-size:11px;color:var(--sub);display:block">โหมด</label>'+
+        '<select class="select" id="bkMode" style="width:auto" onchange="document.getElementById(\'bkSet\').style.display=this.value===\'set\'?\'\':\'none\'">'+
+          '<option value="clear">🗑 เคลียร์ (ลบกะ+OT)</option><option value="set">✏️ ตั้งโค้ดเดียวกันทั้งช่วง</option></select></div>'+
+    '</div>'+
+    '<div id="bkSet" style="display:none;border-top:1px solid var(--line);padding-top:10px;margin-bottom:12px;display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">'+
+      '<div><label style="font-size:11px;color:var(--sub);display:block">โค้ด</label>'+
+        '<select class="select" id="bkCode" style="width:auto"><optgroup label="Off/Leave">'+
+          ['OFF','X','XX','SL','BL','Vac','AL'].map(function(c){return '<option value="'+c+'">'+c+'</option>';}).join('')+
+          '</optgroup><optgroup label="Shift">'+codes.map(function(c){return '<option value="'+c+'">'+c+'</option>';}).join('')+'</optgroup></select></div>'+
+      '<div><label style="font-size:11px;color:var(--sub);display:block">OT ก่อน</label><input class="input" id="bkOTB" type="number" min="0" max="8" step="0.5" style="width:80px" placeholder="0"></div>'+
+      '<div><label style="font-size:11px;color:var(--sub);display:block">OT หลัง</label><input class="input" id="bkOTA" type="number" min="0" max="8" step="0.5" style="width:80px" placeholder="0"></div>'+
+    '</div>'+
+    '<div style="display:flex;gap:8px;border-top:1px solid var(--line);padding-top:10px">'+
+      '<button class="btn btn-primary btn-sm" onclick="rosterBulkApply(\''+team+'\','+y+','+m+')">ยืนยันทำ</button>'+
+      '<button class="btn btn-ghost btn-sm" style="margin-left:auto" onclick="this.closest(\'.modal\').remove()">ยกเลิก</button>'+
+    '</div></div></div>';
+  var el=document.createElement('div'); el.innerHTML=html; document.body.appendChild(el.firstChild);
+};
+window.rosterBulkApply = function(team, y, m){
+  var from = Math.max(1, parseInt(document.getElementById('bkFrom').value)||1);
+  var to   = Math.min(31, parseInt(document.getElementById('bkTo').value)||from);
+  if (to < from){ toast('ช่วงวันที่ไม่ถูกต้อง'); return; }
+  var mode = document.getElementById('bkMode').value;
+  var staff = getStaffByTeam(team);
+  if (!staff.length){ toast('ไม่มีพนักงานในทีม '+team); return; }
+  var verb = mode==='clear'?'เคลียร์':'ตั้งโค้ด';
+  if (!confirm(verb+' วันที่ '+from+'–'+to+' ('+(to-from+1)+' วัน) × '+staff.length+' คน ทีม '+team+' — ยืนยัน?')) return;
+  var code, otb, ota;
+  if (mode==='set'){
+    code = document.getElementById('bkCode').value;
+    otb = (document.getElementById('bkOTB').value||'').trim();
+    ota = (document.getElementById('bkOTA').value||'').trim();
+  }
+  var n=0;
+  staff.forEach(function(s){
+    for (var d=from; d<=to; d++){
+      var k = team+'-'+y+'-'+p2(m+1)+'-'+p2(d)+'-'+s.i;
+      if (mode==='clear'){
+        if (state.roster[k]!=null){ delete state.roster[k]; n++; }
+        delete state.roster[k+'|OTB']; delete state.roster[k+'|OTA'];
+      } else {
+        state.roster[k] = code; n++;
+        if (otb && parseFloat(otb)>0) state.roster[k+'|OTB']=String(parseFloat(otb)); else delete state.roster[k+'|OTB'];
+        if (ota && parseFloat(ota)>0) state.roster[k+'|OTA']=String(parseFloat(ota)); else delete state.roster[k+'|OTA'];
+      }
+    }
+  });
+  lsSave();
+  var mdl=document.querySelector('.modal'); if(mdl) mdl.remove();
+  render();
+  toast((mode==='clear'?'เคลียร์ ':'ตั้งโค้ด ')+n+' เซลล์ · ทีม '+team);
 };
 
 function renderMaster() {
