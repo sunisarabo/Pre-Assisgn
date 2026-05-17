@@ -1016,7 +1016,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'll-importer-v23-2026-05-16';
+var BUILD = 'll-client-v24-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
@@ -2660,6 +2660,35 @@ window.rosterBulkApply = function(team, y, m){
   toast((mode==='clear'?'เคลียร์ ':'ตั้งโค้ด ')+n+' เซลล์ · ทีม '+team);
 };
 
+// Import the LL (baggage-tracing) workbook from Drive: registers LL
+// staff (auto LL-NNN ids, team 'LL') and merges their time-range
+// schedules into state.roster. Non-destructive on existing cells.
+window.importLL = async function(force){
+  toast('กำลังอ่านไฟล์ LL จาก Drive…');
+  try {
+    var d = await gsRun('importLLFromDrive', {});
+    if (!d || d.error) throw new Error(d && d.error ? d.error : 'no response');
+    var byId = {}; state.staff.forEach(function(s){ byId[s.i]=s; });
+    var added = 0;
+    (d.staff||[]).forEach(function(s){
+      if (byId[s.i]) { byId[s.i].p = s.p||byId[s.i].p; return; }
+      state.staff.push({ i:s.i, n:s.n||s.i, ln:'', nth:'', lnth:'', p:s.p||'PSA', t:'LL', title:'', active:true, sk:[] });
+      added++;
+    });
+    var n=0, skipped=0;
+    (d.cells||[]).forEach(function(c){
+      if (!c || !c.key) return;
+      if (state.roster[c.key] && !force){ skipped++; return; }
+      state.roster[c.key]=c.code; n++;
+    });
+    lsSave(); render();
+    toast('LL: พนักงานใหม่ '+added+' · กะ '+n+(force?'':' (ข้ามของเดิม '+skipped+')')+
+          ' · '+(d.days?d.days.length:0)+' วัน · รวม '+d.staffCount+' คน');
+  } catch(e){
+    toast('Import LL ล้มเหลว: '+e.message);
+  }
+};
+
 function renderMaster() {
   var team = state.team;
   var staff = getStaffByTeam(team);
@@ -2836,6 +2865,19 @@ function renderSources() {
       <div class="kpi-card k-blue"><div class="lbl">Flights</div><div class="val">${flightN}</div></div>
       <div class="kpi-card k-green"><div class="lbl">Assignments</div><div class="val">${asnN}</div></div>
       <div class="kpi-card k-amber"><div class="lbl">Roster cells</div><div class="val">${rosterN}</div></div>
+    </div>
+
+    <!-- Live import from Drive -->
+    <div class="card" style="margin-bottom:14px">
+      <h3 style="font-size:14px;margin-bottom:10px">🛰️ Import from Drive (live)</h3>
+      <div style="font-size:12px;color:var(--sub);margin-bottom:12px">
+        อ่านไฟล์จริงจาก Google Drive — กะ/ลา จะถูก map เข้า roster ตามรหัสพนักงาน
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button class="btn btn-secondary btn-sm" onclick="importRosterDrive(false)" title="กะผู้โดยสาร (PSA) — ไม่ทับของเดิม">📥 Roster (PSA)</button>
+        <button class="btn btn-secondary btn-sm" onclick="importLL(false)" title="ไฟล์ LL ติดตามสัมภาระ — สร้างรหัส LL-NNN อัตโนมัติ">🧳 Import LL</button>
+        <span style="font-size:11px;color:var(--sub);margin-left:6px">LL: รหัสอัตโนมัติ LL-NNN · ทีม LL · กะเป็นช่วงเวลา (1000-1900)</span>
+      </div>
     </div>
 
     <!-- Backup card -->

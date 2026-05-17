@@ -38,7 +38,7 @@ var CFG = {
   ROSTER_FILE_ID:   '1MEm0zlu-nlf396ISigHurgxUKr_X_V8IaNzQOWr_zgA',  // dedicated roster spreadsheet (app DB, separate from Pax Manpower)
   ROSTER_TAB:       'Roster',   // tab name inside the roster spreadsheet
   ROSTER_SRC_FILE_ID: '1acD7TSmlSdd-MjT3gqYkP6C-SW4JkqEXIRk74JhhHKU',  // the REAL manual monthly roster (read-only source)
-  LL_SRC_FILE_ID:   '',         // LL (baggage-tracing) daily-assignment workbook in Drive — fill with the file id
+  LL_SRC_FILE_ID:   '1w3UPzG3j6SNgsfxszTdMet_I4gSC2ZD37LE_lGAkVcw',  // LL (baggage-tracing) daily-assignment workbook in Drive
   DATE_TAB_FORMAT:  'ddMMM',    // e.g. 13MAY  — matches BotConfig in Pax Manpower
 
   ASSIGNMENT_HEADERS: ['Date','Team','Flight','FI','Role','Slot','EmpID','EmpName','At','By'],
