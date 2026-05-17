@@ -449,7 +449,7 @@ var ROLE_GROUP = {
    after it ends as needed. Eligibility (not pay) widens the shift window
    by this cap on each side so an 08–18 person can still take a flight
    that briefs at 06:30 or posts at 20:00. Capped to stay within reason. */
-var OT_EXT_MIN = 240;
+var OT_EXT_MIN = 180;
 
 /* ── Position → Role eligibility + priority (shared with server .gs) ──
    Positions in this dataset are normalized to SUP / SNR / PSA only.
@@ -994,7 +994,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'roster-drive-import-v16-2026-05-16';
+var BUILD = 'shift-fullcover-rotate-v17-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
@@ -1263,15 +1263,15 @@ function solveDay(team, date) {
   function isBusy(id, s, e){var w=busy[id]||[];return w.some(function(x){return s<x.end&&e>x.start;});}
   function lock(id,s,e){if(!busy[id])busy[id]=[];busy[id].push({start:s,end:e});}
   // Staff must be on a WORK shift that day (OFF / leave / no-shift are
-  // excluded). The window is widened by OT_EXT_MIN on each side because
-  // OT can be added before the shift starts or after it ends. Covers
-  // fully OR overlaps ≥60min of the OT-extended window.
+  // excluded) whose window — widened by OT_EXT_MIN each side for OT
+  // before/after — FULLY spans the flight's [brief,post]. The old
+  // ≥60-min-overlap escape let a 04:00-16:00 person staff a 22:45
+  // flight, which is why assignments looked nonsensical; require real
+  // presence for the whole flight instead.
   function shiftOK(s, brief, end){
     var sw = arShiftWindow(s.i, s.t, date);
     if (!sw) return false;
-    var es = sw.s - OT_EXT_MIN, ee = sw.e + OT_EXT_MIN;
-    if (es<=brief && ee>=end) return true;
-    return (Math.min(ee,end) - Math.max(es,brief)) >= 60;
+    return (sw.s - OT_EXT_MIN) <= brief && (sw.e + OT_EXT_MIN) >= end;
   }
   // Weekly-OT lookup (memoized) — used to balance load so the engine
   // prefers staff with the LEAST OT this month (keeps people ≤36h/wk).
@@ -1283,12 +1283,18 @@ function solveDay(team, date) {
     }
     return _otCache[s.i];
   }
-  // Rank candidates: DCS/skill match for the airline → least weekly OT
-  // (balance) → name. So the right-DCS, lowest-OT person is picked first.
+  // Per-day load — how many slots each person already holds across all
+  // flights today. Used so roles (esp. SUP, which is not time-locked)
+  // ROTATE across qualified staff instead of piling on one person.
+  var loadCount = {};
+  // Rank candidates: DCS/skill match for the airline → fewest slots so
+  // far today (rotate) → least weekly OT (balance) → name.
   function rankCands(arr, airline){
     return arr.slice().sort(function(a,b){
       var sa = skillScore(a, airline), sb = skillScore(b, airline);
       if (sa !== sb) return sb - sa;
+      var la = loadCount[a.i]||0, lb = loadCount[b.i]||0;
+      if (la !== lb) return la - lb;
       var oa = otOf(a), ob = otOf(b);
       if (oa !== ob) return oa - ob;
       return a.n < b.n ? -1 : a.n > b.n ? 1 : 0;
@@ -1390,6 +1396,7 @@ function solveDay(team, date) {
           }
           if (c){
             asn.push({key:key, role:k, sid:c.i});
+            loadCount[c.i] = (loadCount[c.i]||0) + 1;   // rotate work fairly
             if (dual){ gateDoubled[c.i]=true; }     // already used+locked as CT/G — intentional double
             else if (isSup){ used[c.i]=true; }      // supervises across flights — no time-lock
             else { used[c.i]=true; lock(c.i,tl.brief,tl.post); }

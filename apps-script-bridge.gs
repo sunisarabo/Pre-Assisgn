@@ -162,14 +162,13 @@ function _shiftWindow(roster, team, iso, empId){
   return {s:si, e:so, hrs:info.hrs};
 }
 // Base shift is 8–12h; OT can be added before the shift starts or after
-// it ends, so the window is widened by OT_EXT_MIN on each side for
-// eligibility (mirrors client shiftOK). Covers fully OR overlaps ≥60min.
-var OT_EXT_MIN = 240;
+// it ends, so the window is widened by OT_EXT_MIN each side. The shift
+// must FULLY span the flight's [brief,post] (the old ≥60-min-overlap
+// escape let an early-shift person staff a late flight). Mirrors client.
+var OT_EXT_MIN = 180;
 function _shiftCovers(sw, brief, post){
   if (!sw) return false;
-  var es = sw.s - OT_EXT_MIN, ee = sw.e + OT_EXT_MIN;
-  if (es <= brief && ee >= post) return true;
-  return (Math.min(ee,post) - Math.max(es,brief)) >= 60;
+  return (sw.s - OT_EXT_MIN) <= brief && (sw.e + OT_EXT_MIN) >= post;
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -824,6 +823,7 @@ function autoAssignDay(body, actor) {
 
   var existingAsn = pullAssignments(iso);  // {key: {role: [empId,...]}}
   var roster      = pullRoster();          // {TEAM-YYYY-MM-DD-EMPID: shiftCode}
+  var loadCount   = {};                    // empId → #slots today (rotate work)
 
   // 2. Sort flights by briefing time (earliest first)
   flights.forEach(function(f){ f._tl = computeTL(f); });
@@ -910,10 +910,10 @@ function autoAssignDay(body, actor) {
           // team, then cross-team.
           var dbl = pickGateDouble();
           if (dbl) { cand = dbl; dual = true; }
-          if (!cand) cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso, 'home');
-          if (!cand) cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso, 'cross');
+          if (!cand) cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso, 'home', false, loadCount);
+          if (!cand) cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso, 'cross', false, loadCount);
         } else {
-          cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso, undefined, isSup);
+          cand = pickCandidate(pool, f.team, jobCode, tl.brief, tl.post, usedThisFlight, busy, roster, iso, undefined, isSup, loadCount);
         }
         if (!cand) {
           violations.push({date:iso, flight:f.flight_no, team:f.team, role:jobCode, slot:slot, reason:'no candidate available'});
@@ -923,6 +923,7 @@ function autoAssignDay(body, actor) {
           date:iso, team:f.team, flight:f.flight_no, role:jobCode, slot:slot,
           empId:cand.i, empName:cand.n+' '+cand.ln, fi:f.id
         });
+        loadCount[cand.i] = (loadCount[cand.i]||0) + 1;   // rotate work fairly
         if (dual) {
           gateDoubled[cand.i] = true;   // already used+busy as CT/G — doubling is intentional, don't re-lock
         } else if (isSup) {
@@ -996,7 +997,7 @@ function roleGroupRank(jobCode){
 // undefined/'any' = home then cross (legacy behaviour, control roles).
 // ignoreBusy: supervisory roles (SUP) oversee the shift, not one flight,
 // so one SUP may cover several flights even with overlapping windows.
-function pickCandidate(pool, team, jobCode, brief, post, usedThisFlight, busy, roster, iso, scope, ignoreBusy) {
+function pickCandidate(pool, team, jobCode, brief, post, usedThisFlight, busy, roster, iso, scope, ignoreBusy, loadCount) {
   // Position priority is role-specific (SUP-only / agent-first / SNR-first)
   var posOrder = arRoleOrder(jobCode);
   function isBusy(id){ if (ignoreBusy) return false; var w=busy[id]||[]; return w.some(function(x){return brief<x.end && post>x.start;}); }
@@ -1007,10 +1008,12 @@ function pickCandidate(pool, team, jobCode, brief, post, usedThisFlight, busy, r
     if (!roster || !iso) return true;
     return _shiftCovers(_shiftWindow(roster, s.t, iso, s.i), brief, post);
   }
+  // Rotate: prefer whoever holds the fewest slots so far today.
+  function byLoad(a,b){ return ((loadCount&&loadCount[a.i])||0) - ((loadCount&&loadCount[b.i])||0); }
   function candidatesAt(t, p) {
     return pool.filter(function(s){
       return s.t===t && s.p===p && !usedThisFlight[s.i] && !isBusy(s.i) && onShift(s);
-    });
+    }).sort(byLoad);
   }
   if (scope !== 'cross') {
     for (var i = 0; i < posOrder.length; i++) {
@@ -1023,7 +1026,7 @@ function pickCandidate(pool, team, jobCode, brief, post, usedThisFlight, busy, r
       var p = posOrder[j];
       var x = pool.filter(function(s){
         return s.t !== team && s.p === p && !usedThisFlight[s.i] && !isBusy(s.i) && onShift(s);
-      });
+      }).sort(byLoad);
       if (x.length) return Object.assign({}, x[0], {fromOther:true});
     }
   }
