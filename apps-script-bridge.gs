@@ -522,19 +522,29 @@ function saveRoster(body) {
   try {
     var sh = _getOrCreateRosterSheet();
     var values = sh.getDataRange().getValues();
-    var rowByKey = {};
+    var rowByKey = {}, codeByKey = {};
     for (var r = 1; r < values.length; r++) {
       var k = String(values[r][0] || '').trim();
-      if (k) rowByKey[k] = r + 1;   // 1-based sheet row
+      if (k) { rowByKey[k] = r + 1; codeByKey[k] = String(values[r][1] || '').trim(); }
     }
     var now = new Date().toISOString();
     var appendRows = [];
     var deleteRows = [];
+    var conflicts = [], applied = 0;
     cells.forEach(function(c){
       var key  = String(c.key || '').trim();
       if (!key) return;
       var code = c.code == null ? '' : String(c.code).trim();
       var existing = rowByKey[key];
+      var serverCode = existing ? (codeByKey[key] || '') : '';
+      // Optimistic concurrency: if the client sent the base it last saw
+      // (prev) and the server's current value differs, someone else
+      // changed this cell since — reject it and report the live value.
+      if (c.prev != null && String(c.prev) !== serverCode) {
+        conflicts.push({ key:key, serverCode:serverCode });
+        return;
+      }
+      applied++;
       if (code === '') {
         if (existing) deleteRows.push(existing);
       } else if (existing) {
@@ -548,8 +558,8 @@ function saveRoster(body) {
     }
     // delete bottom-up so row indices stay valid
     deleteRows.sort(function(a,b){return b-a;}).forEach(function(rw){ sh.deleteRow(rw); });
-    _log(actor, 'saveRoster', cells.length + ' cells');
-    return {ok:true, n:cells.length, by:actor};
+    _log(actor, 'saveRoster', applied + '/' + cells.length + ' cells, ' + conflicts.length + ' conflicts');
+    return {ok:true, n:applied, conflicts:conflicts, by:actor};
   } finally { try { lock.releaseLock(); } catch(e){} }
 }
 

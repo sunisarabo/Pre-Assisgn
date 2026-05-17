@@ -994,7 +994,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'scriptlock-fix-v19-2026-05-16';
+var BUILD = 'import-safe-conflict-v20-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
@@ -1105,7 +1105,7 @@ async function pushRosterDiff(){
   Object.keys(keys).forEach(function(k){
     var cur = state.roster[k] || '';
     var prev = state._syncedRoster[k] || '';
-    if (cur !== prev) cells.push({key:k, code:cur});   // cur '' = delete
+    if (cur !== prev) cells.push({key:k, code:cur, prev:prev});   // prev = base for conflict check
   });
   if (!cells.length) return;
   state._rosterPushing = true;
@@ -1115,6 +1115,20 @@ async function pushRosterDiff(){
     var d = await gsRun('saveRoster', {cells:cells});
     if (d && d.error) throw new Error(d.error);
     state._syncedRoster = snapshot;
+    // Optimistic-concurrency: server rejects a cell whose base no longer
+    // matches (someone else changed it). Adopt the server's value so we
+    // don't keep clobbering and the user sees the latest.
+    var conf = (d && d.conflicts) || [];
+    if (conf.length){
+      conf.forEach(function(c){
+        state.roster[c.key] = c.serverCode || '';
+        state._syncedRoster[c.key] = c.serverCode || '';
+        if (!c.serverCode){ delete state.roster[c.key]; delete state._syncedRoster[c.key]; }
+      });
+      lsSave();
+      render();
+      toast('⚠ '+conf.length+' เซลล์ถูกแก้โดยคนอื่น — ใช้ค่าล่าสุดจาก server');
+    }
     setApiPill('🟢 saved · can edit', '#2e7d32');
   } catch(e){
     setApiPill('🟠 roster save failed — retry', '#ef6c00');
@@ -2537,12 +2551,18 @@ window.importRosterDrive = async function(){
   try {
     var d = await gsRun('importRosterFromDrive', {});
     if (!d || d.error) throw new Error(d && d.error ? d.error : 'no response');
-    var cells = d.cells || [], n = 0;
-    cells.forEach(function(c){ if (c && c.key){ state.roster[c.key] = c.code; n++; } });
+    var cells = d.cells || [], n = 0, skipped = 0;
+    // Non-destructive: never overwrite a cell that already has a value
+    // (manual edit / earlier data) — only fill empties, like Auto Fill.
+    cells.forEach(function(c){
+      if (!c || !c.key) return;
+      if (state.roster[c.key]){ skipped++; return; }
+      state.roster[c.key] = c.code; n++;
+    });
     lsSave();
     render();
-    toast('นำเข้า '+n+' กะ · staff ตรง '+d.staffMatched+' · id ไม่ตรง '+d.unmatched+
-          (d.sheets&&d.sheets.length?(' · '+d.sheets.length+' แท็บ'):''));
+    toast('นำเข้า '+n+' กะใหม่ · ข้ามของเดิม '+skipped+' · staff ตรง '+d.staffMatched+
+          ' · id ไม่ตรง '+d.unmatched+(d.sheets&&d.sheets.length?(' · '+d.sheets.length+' แท็บ'):''));
   } catch(e){
     toast('Import ล้มเหลว: '+e.message);
   }
