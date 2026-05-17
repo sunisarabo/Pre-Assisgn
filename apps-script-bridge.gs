@@ -38,6 +38,7 @@ var CFG = {
   ROSTER_FILE_ID:   '1MEm0zlu-nlf396ISigHurgxUKr_X_V8IaNzQOWr_zgA',  // dedicated roster spreadsheet (app DB, separate from Pax Manpower)
   ROSTER_TAB:       'Roster',   // tab name inside the roster spreadsheet
   ROSTER_SRC_FILE_ID: '1acD7TSmlSdd-MjT3gqYkP6C-SW4JkqEXIRk74JhhHKU',  // the REAL manual monthly roster (read-only source)
+  LL_SRC_FILE_ID:   '',         // LL (baggage-tracing) daily-assignment workbook in Drive — fill with the file id
   DATE_TAB_FORMAT:  'ddMMM',    // e.g. 13MAY  — matches BotConfig in Pax Manpower
 
   ASSIGNMENT_HEADERS: ['Date','Team','Flight','FI','Role','Slot','EmpID','EmpName','At','By'],
@@ -523,6 +524,88 @@ function importRosterFromDrive(body) {
     unmatched: Object.keys(unmatchedIds).length,
     sheets: perSheet
   };
+}
+
+// ── Import the LL (baggage-tracing) daily-assignment workbook ─────────
+// Different shape from the passenger files: no employee IDs (name + NO
+// only), schedule is a time range ("1000-1900"/"OFF"/"VAC"), assignment
+// is time-block desk roles not flights. We synthesise a stable LL id
+// (LL-001…) from the order names first appear (MASTER sheet preferred),
+// key the roster as 'LL-YYYY-MM-DD-LL-NNN', and return the staff roster
+// + the desk-assignment marks for the time-block model. Read-only.
+function importLLFromDrive(body) {
+  var srcId = (body && body.fileId) || CFG.LL_SRC_FILE_ID;
+  if (!srcId) throw new Error('importLLFromDrive: no LL file id (set CFG.LL_SRC_FILE_ID or pass fileId)');
+  var ss = SpreadsheetApp.openById(srcId);
+  var sheets = ss.getSheets();
+  var MON = {JAN:1,FEB:2,MAR:3,APR:4,MAY:5,JUN:6,JUL:7,AUG:8,SEP:9,OCT:10,NOV:11,DEC:12};
+
+  // Stable id per name, in first-seen order (MASTER sheet first if present)
+  var idByName = {}, staff = [], seq = 0;
+  function nkey(s){ return String(s||'').trim().toUpperCase().replace(/\s+/g,' '); }
+  function idFor(name, pos){
+    var k = nkey(name); if (!k) return null;
+    if (!idByName[k]){
+      seq++;
+      var id = 'LL-' + (seq<100?(seq<10?'00':'0'):'') + seq;
+      idByName[k] = id;
+      staff.push({ i:id, n:String(name).trim(), p:String(pos||'').trim(), t:'LL' });
+    }
+    return idByName[k];
+  }
+  function findCols(rows){
+    // header row = the one containing NAME + SCHEDULE
+    for (var r=0; r<Math.min(rows.length,8); r++){
+      var u = rows[r].map(function(c){return String(c==null?'':c).trim().toUpperCase();});
+      var ni=u.indexOf('NAME'), si=u.indexOf('SCHEDULE'), pi=u.indexOf('POSITION');
+      if (ni>=0 && si>=0) return {hdr:r, name:ni, sched:si, pos:pi};
+    }
+    return null;
+  }
+
+  // Pass 1: seed id order from a master/template sheet if present
+  sheets.forEach(function(sh){
+    var nm = sh.getName();
+    if (!/MASTER|TEMPLATE|NEW/i.test(nm)) return;
+    try {
+      var rows = sh.getDataRange().getDisplayValues();
+      var col = findCols(rows); if (!col) return;
+      for (var r=col.hdr+1; r<rows.length; r++){
+        var n = rows[r][col.name]; if (n && nkey(n)!=='NAME') idFor(n, col.pos>=0?rows[r][col.pos]:'');
+      }
+    } catch(e){}
+  });
+
+  // Pass 2: per-day sheets → roster cells
+  var cells = [], seen = {}, days = [];
+  sheets.forEach(function(sh){
+    var nm = sh.getName().trim();
+    var m = nm.toUpperCase().match(/^(\d{1,2})\s*([A-Z]{3})\s*(\d{2})?/);
+    if (!m || !MON[m[2]]) return;                 // not a day sheet
+    var dd=+m[1], mo=MON[m[2]], yy=m[3]?2000+(+m[3]):(new Date().getFullYear());
+    var iso = yy+'-'+(mo<10?'0':'')+mo+'-'+(dd<10?'0':'')+dd;
+    try {
+      var rows = sh.getDataRange().getDisplayValues();
+      var col = findCols(rows); if (!col) return;
+      var nHere = 0;
+      for (var r=col.hdr+1; r<rows.length; r++){
+        var name = rows[r][col.name];
+        if (!name || nkey(name)==='NAME') continue;
+        var sched = String(rows[r][col.sched]==null?'':rows[r][col.sched]).trim();
+        if (!sched) continue;
+        var id = idFor(name, col.pos>=0?rows[r][col.pos]:'');
+        if (!id) continue;
+        var key = 'LL-' + iso + '-' + id;
+        if (seen[key]) continue; seen[key]=1;
+        cells.push({ key:key, code:sched });
+        nHere++;
+      }
+      if (nHere) days.push({ sheet:nm, date:iso, rows:nHere });
+    } catch(e){ days.push({ sheet:nm, error:String(e && e.message || e) }); }
+  });
+
+  return { ok:true, fileId:srcId, team:'LL', staff:staff, cells:cells,
+           n:cells.length, staffCount:staff.length, days:days };
 }
 
 // body: { cells: [ {key, code}, ... ] }  — code '' / null = delete the cell
