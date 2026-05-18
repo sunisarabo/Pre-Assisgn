@@ -1092,7 +1092,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'rolepicker-otload-v29-2026-05-16';
+var BUILD = 'lldesk-llstaff-v30-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
@@ -1554,6 +1554,7 @@ var NAV = [
   {id:'gap', label:'Gap Analysis', icon:'🔍'},
   {id:'roster', label:'Monthly Roster', icon:'🗓️'},
   {id:'otload', label:'OT Load', icon:'⚡'},
+  {id:'lldesk', label:'LL Desk', icon:'🧳'},
   {id:'master', label:'Master Data', icon:'👥'},
   {id:'reports', label:'Reports', icon:'📈'},
   {id:'sources', label:'Data Sources', icon:'🔌'},
@@ -1636,6 +1637,7 @@ function renderView() {
   var fns = {
     dashboard: renderDashboard,
     otload: renderOTLoad,
+    lldesk: renderLLDesk,
     daily: renderDaily,
     team: renderTeamAssign,
     report: renderReport,
@@ -1795,6 +1797,58 @@ function renderOTLoad(){
       return '<span style="display:flex;align-items:center;gap:4px"><span style="width:10px;height:10px;border-radius:2px;background:'+x[0]+'"></span>'+x[1]+'</span>';
     }).join('')+'</div>';
   return head+'<div class="card"><div style="font-size:12px;color:var(--sub);margin-bottom:10px">บาร์ยาว = แต่ละคนทำ OT มากต่อวัน (OT จากกะ >8 ชม. + OT ก่อน/หลังที่บันทึก ÷ จำนวนคน × วันในเดือน)</div>'+bars+legend+'</div>';
+}
+
+/* ── LL Desk — time-block desk model (baggage-tracing, not flights) ─── */
+var LL_DESKS = [
+  {k:'FU_AM', g:'FOLLOW UP',  t:'06:00-15:00'},
+  {k:'FU_PM', g:'FOLLOW UP',  t:'15:00-01:00'},
+  {k:'TR_AM', g:'TRACING',    t:'06:00-15:00'},
+  {k:'TR_PM', g:'TRACING',    t:'15:00-01:00'},
+  {k:'TEL_AM',g:'TELEPHONE',  t:'06:00-15:00'},
+  {k:'TEL_PM',g:'TELEPHONE',  t:'15:00-01:00'},
+  {k:'RB_AM', g:'RUSH BAG',   t:'06:00-15:00'},
+  {k:'RB_PM', g:'RUSH BAG',   t:'15:00-01:00'},
+  {k:'CTR',   g:'COUNTER/CAROUSEL', t:'PG DOM/INT'}
+];
+window.llToggle = function(date, dk, sid){
+  var key = 'LLDESK-'+date;
+  if (!state.assignments[key]) state.assignments[key] = {};
+  if (!state.assignments[key][dk]) state.assignments[key][dk] = [];
+  var a = state.assignments[key][dk], i = a.indexOf(sid);
+  if (i<0) a.push(sid); else state.assignments[key][dk] = a.filter(function(x){return x!==sid;});
+  lsSave(); render();
+};
+function renderLLDesk(){
+  var date = state.date;
+  var staff = state.staff.filter(function(s){return s.active && s.t==='LL';})
+    .sort(function(a,b){return (a.n||'')<(b.n||'')?-1:1;});
+  var key = 'LLDESK-'+date, asn = state.assignments[key]||{};
+  var head = '<div class="phdr"><div><h2>🧳 LL Desk — โต๊ะติดตามสัมภาระ</h2>'+
+    '<div class="sub">'+esc(date)+' · '+staff.length+' คน · โมเดลโต๊ะตามช่วงเวลา (ไม่ใช่ไฟลท์)</div></div>'+
+    '<div><input type="date" class="input" value="'+date+'" onchange="setDate(this.value)" style="width:auto"></div></div>';
+  if (!staff.length) return head+'<div class="card"><div class="empty"><div class="ico">🧳</div>'+
+    '<div>ยังไม่มีพนักงานทีม LL — ตรวจ Master Data (Team = LL/Lost&amp;Found) หรือกด 🧳 Import LL ใน Data Sources</div></div></div>';
+  // group header row
+  var groups = [];
+  LL_DESKS.forEach(function(d){ if (!groups.length || groups[groups.length-1].g!==d.g) groups.push({g:d.g,n:1}); else groups[groups.length-1].n++; });
+  var gHdr = '<tr><th rowspan="2" class="tname">พนักงาน</th><th rowspan="2">SHIFT</th>'+
+    groups.map(function(x){return '<th colspan="'+x.n+'" style="text-align:center;border-left:2px solid var(--line)">'+esc(x.g)+'</th>';}).join('')+'</tr>'+
+    '<tr>'+LL_DESKS.map(function(d){return '<th style="font-size:10px;white-space:nowrap">'+esc(d.t)+'</th>';}).join('')+'</tr>';
+  var body = staff.map(function(s){
+    var info = lookupShift(state.roster[ 'LL-'+date+'-'+s.i ] || state.roster[ 'LL-'+date+'-'+s.i+'' ]);
+    var sh = info && info.kind==='WORK' ? (info.in+'-'+info.out) : (info ? (info.kind==='OFF'?'OFF':info.kind==='LEAVE'?'ลา':'-') : '-');
+    var working = info && info.kind==='WORK';
+    var cells = LL_DESKS.map(function(d){
+      var on = (asn[d.k]||[]).indexOf(s.i)>=0;
+      return '<td style="text-align:center;cursor:pointer;'+(on?'background:#00B4D8;color:#fff;font-weight:700':'')+'" '+
+        'onclick="llToggle(\''+date+'\',\''+d.k+'\',\''+esc(String(s.i))+'\')">'+(on?'✓':'+')+'</td>';
+    }).join('');
+    return '<tr'+(working?'':' style="opacity:.5"')+'><td class="tname"><b>'+esc(s.n)+'</b> <span style="font-size:9px;color:var(--sub)">'+esc(String(s.i))+' · '+esc(s.p)+'</span></td>'+
+      '<td style="font-size:11px">'+esc(sh)+'</td>'+cells+'</tr>';
+  }).join('');
+  return head+'<div class="card" style="overflow-x:auto"><div style="font-size:12px;color:var(--sub);margin-bottom:8px">คลิกช่องเพื่อ assign คนเข้าโต๊ะตามช่วงเวลา · 1 คนทำได้หลายช่วง · SHIFT มาจาก roster ที่ import</div>'+
+    '<table class="tbl ta-tbl"><thead>'+gHdr+'</thead><tbody>'+body+'</tbody></table></div>';
 }
 
 function renderDaily() {

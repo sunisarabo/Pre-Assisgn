@@ -235,10 +235,13 @@ function normalizeTeam(rawTeam) {
   if (canon.indexOf(s) >= 0) return s;
   if (s === 'CHARTER' || s === 'CHARTER TEAM') return 'CHARTER';
   if (s.indexOf('CHINA') >= 0) return 'CHN';
-  // Excluded teams (PSA phase) — return null so the row is dropped
-  if (s === 'PORTER' || s === 'OFFICE' || s === 'ADMIN DOC' || s === 'ADMIN PORTER'
-      || s === 'PORTER CREWSIGN' || s === 'DOC'
-      || s.indexOf('LOST') >= 0 || s.indexOf('PORTER LL') >= 0 || s === 'LL') return null;
+  // Porter / admin sub-units tracked separately — drop
+  if (s.indexOf('PORTER') >= 0 || s === 'OFFICE' || s.indexOf('ADMIN') >= 0
+      || s === 'DOC') return null;
+  // Baggage / Lost & Found → LL department team
+  if (s === 'LL' || s === 'BSA' || s === 'BSS' || s === 'SBSA'
+      || s.indexOf('LOST') >= 0 || s.indexOf('BAGGAGE') >= 0
+      || s.indexOf('ติดตามสัมภาระ') >= 0 || s.indexOf('สัมภาระ') >= 0) return 'LL';
   // Slash-separated: take first airline code, look up team
   var first = s.split(/[\/,]/)[0].trim();
   if (AIRLINE_TO_TEAM[first]) return AIRLINE_TO_TEAM[first];
