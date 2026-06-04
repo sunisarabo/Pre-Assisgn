@@ -641,6 +641,12 @@ function importManpowerOT(body) {
   function num(v){
     var s = String(v==null?'':v).trim().replace(/,/g,'');
     if (!s || s==='-' || s==='—') return 0;
+    // Excel duration formats — "2 days, 4:30:00" or "1 day, 03:00:00"
+    var d = s.match(/(\d+)\s*days?[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?/i);
+    if (d) return (+d[1])*24 + (+d[2]) + (+d[3])/60 + (d[4]?(+d[4])/3600:0);
+    // Bare "HH:MM[:SS]" (more than 24h totals shown as elapsed time)
+    var t = s.match(/^(\d{1,3}):(\d{2})(?::(\d{2}))?$/);
+    if (t) return (+t[1]) + (+t[2])/60 + (t[3]?(+t[3])/3600:0);
     var n = parseFloat(s); return isNaN(n) ? 0 : n;
   }
   function mapTeamLabel(label){
@@ -682,16 +688,21 @@ function importManpowerOT(body) {
         }
         if (hdr < 0) { files.push({name:nm, ok:false, date:iso, reason:'no header'}); continue; }
 
-        // OT columns — scan the header row + 3 rows above/below for keywords
+        // OT columns — scan the header row + 3 rows above/below for keywords.
+        // The OT-total column header literally says "ไม่รวมโอทีนักขัต X1"
+        // (i.e. EXCLUDING holiday OT), so a naive "contains นักขัต → holiday"
+        // mis-labels it. Use "ไม่รวม" to flip it back to OT total.
         var span = vals.slice(Math.max(0,hdr-3), Math.min(vals.length,hdr+4));
         var otCol = -1, otHCol = -1;
         for (var c=0; c<vals[hdr].length; c++){
-          var concat = span.map(function(rr){return String(rr[c]||'');}).join(' ').toLowerCase();
-          var isOT = (concat.indexOf('โอที')>=0 || /\bot\b/.test(concat) || concat.indexOf('overtime')>=0);
-          if (!isOT) continue;
-          var isHol = (concat.indexOf('นักขัต')>=0 || concat.indexOf('x1')>=0 || concat.indexOf('holiday')>=0);
-          if (isHol && otHCol < 0) otHCol = c;
-          else if (!isHol && otCol < 0) otCol = c;
+          var concat = span.map(function(rr){return String(rr[c]||'');}).join(' ');
+          var lc = concat.toLowerCase();
+          var hasOT = (concat.indexOf('โอที')>=0 || /\bot\b/.test(lc) || lc.indexOf('overtime')>=0);
+          if (!hasOT) continue;
+          var isExclHol = concat.indexOf('ไม่รวม')>=0;
+          var isHolOnly = !isExclHol && (concat.indexOf('นักขัต')>=0 || lc.indexOf('x1')>=0 || lc.indexOf('holiday')>=0);
+          if (isHolOnly && otHCol < 0) otHCol = c;
+          else if (!isHolOnly && otCol < 0) otCol = c;
         }
         // Fallback to observed indices when header text is missing
         if (otCol  < 0) otCol  = 10;
