@@ -1096,7 +1096,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'subunit-teams-v31-2026-05-16';
+var BUILD = 'manpower-ot-v32-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
@@ -1755,52 +1755,112 @@ function renderDashboard() {
 window.setDailyView = function(mode){state.dailyView = mode; render();};
 
 /* ── OT Load — OT hours per person per day, per team (spec §5.2) ─── */
+window.fetchManpowerOT = async function(){
+  var from = document.getElementById('mpFrom').value;
+  var to   = document.getElementById('mpTo').value;
+  if (!from || !to){ toast('เลือกช่วงวันที่ก่อน'); return; }
+  toast('กำลังอ่าน MANPOWER จาก Drive…');
+  try {
+    var d = await gsRun('importManpowerOT', {from:from, to:to});
+    if (!d || d.error) throw new Error(d && d.error ? d.error : 'no response');
+    state._manpowerOT = {summary:d.summary||{}, range:{from:from,to:to}, files:d.files||[], at:new Date().toISOString()};
+    state.otSource = 'manpower';
+    render();
+    var okN = (d.files||[]).filter(function(f){return f.ok;}).length;
+    toast('MANPOWER: '+d.teams+' ทีม · '+okN+' ไฟล์อ่านได้ · ครอบคลุม '+(d.daysCovered||0)+' แถว');
+  } catch(e){
+    toast('Import MANPOWER ล้มเหลว: '+e.message);
+  }
+};
 function renderOTLoad(){
   var dd = new Date(state.date), y = dd.getFullYear(), m = dd.getMonth();
   var days = new Date(y, m+1, 0).getDate();
   var monLabel = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][m]+' '+y;
   var teams = deptTeams(state.dept).filter(function(t){return t!=='ALL';});
+  var source = state.otSource || 'roster';
+  var mp = state._manpowerOT;
+
+  // Build rows depending on source
   var rows = [];
-  teams.forEach(function(team){
-    var staff = getStaffByTeam(team);
-    if (!staff.length) return;
-    var ot = 0;
-    staff.forEach(function(s){
-      for (var d=1; d<=days; d++){
-        var iso = y+'-'+p2(m+1)+'-'+p2(d), kk = team+'-'+iso+'-'+s.i;
-        var info = lookupShift(state.roster[kk]);
-        if (info && info.kind==='WORK' && info.hrs>8) ot += (info.hrs-8);
-        var ob = parseFloat(state.roster[kk+'|OTB']); if (!isNaN(ob)) ot += Math.max(0,ob);
-        var oa = parseFloat(state.roster[kk+'|OTA']); if (!isNaN(oa)) ot += Math.max(0,oa);
-      }
+  if (source==='manpower' && mp && mp.summary){
+    Object.keys(mp.summary).forEach(function(team){
+      if (state.dept!=='ALL' && teamDept(team)!==state.dept) return;
+      var s = mp.summary[team] || {ot:0,otHol:0,days:0};
+      var staffN = getStaffByTeam(team).length;
+      var totOT = s.ot + s.otHol;
+      var denom = Math.max(1, staffN * Math.max(1, s.days));
+      rows.push({team:team, staff:staffN, ot:Math.round(s.ot), otHol:Math.round(s.otHol),
+        otTotal:Math.round(totOT), days:s.days, perDay: totOT/denom});
     });
-    var perDay = ot / (staff.length * days);
-    rows.push({team:team, staff:staff.length, ot:Math.round(ot), perDay:perDay});
-  });
+  } else {
+    teams.forEach(function(team){
+      var staff = getStaffByTeam(team);
+      if (!staff.length) return;
+      var ot = 0;
+      staff.forEach(function(s){
+        for (var d=1; d<=days; d++){
+          var iso = y+'-'+p2(m+1)+'-'+p2(d), kk = team+'-'+iso+'-'+s.i;
+          var info = lookupShift(state.roster[kk]);
+          if (info && info.kind==='WORK' && info.hrs>8) ot += (info.hrs-8);
+          var ob = parseFloat(state.roster[kk+'|OTB']); if (!isNaN(ob)) ot += Math.max(0,ob);
+          var oa = parseFloat(state.roster[kk+'|OTA']); if (!isNaN(oa)) ot += Math.max(0,oa);
+        }
+      });
+      var perDay = ot / (staff.length * days);
+      rows.push({team:team, staff:staff.length, ot:Math.round(ot), otHol:0, otTotal:Math.round(ot), days:days, perDay:perDay});
+    });
+  }
   rows.sort(function(a,b){return b.perDay-a.perDay;});
   function band(v){ return v>=6?{c:'#E24B4A',l:'วิกฤต ≥6'}:v>=2.5?{c:'#EF9F27',l:'สูง ≥2.5'}:v>=1.5?{c:'#FAC775',l:'กลาง 1.5-2.5'}:{c:'#9FE1CB',l:'ต่ำ <1.5'}; }
   var maxPd = Math.max(0.1, rows.reduce(function(a,r){return Math.max(a,r.perDay);},0));
-  var totOT = rows.reduce(function(a,r){return a+r.ot;},0);
+  var totOT = rows.reduce(function(a,r){return a+r.otTotal;},0);
+  var totHol = rows.reduce(function(a,r){return a+(r.otHol||0);},0);
   var crit = rows.filter(function(r){return r.perDay>=6;}).length;
-  var head = '<div class="phdr"><div><h2>⚡ OT Load — ชม. OT ต่อคนต่อวัน</h2>'+
+
+  var mpRange = source==='manpower' && mp ? (mp.range.from+' → '+mp.range.to) : '';
+  var srcBadge = source==='manpower'
+    ? '<span class="badge badge-amber" style="margin-left:6px">MANPOWER · '+esc(mpRange)+'</span>'
+    : '<span class="badge" style="margin-left:6px">Roster (คำนวณจากกะ)</span>';
+  var defFrom = y+'-'+p2(m+1)+'-01', defTo = y+'-'+p2(m+1)+'-'+p2(days);
+  var fromVal = mp ? mp.range.from : defFrom;
+  var toVal   = mp ? mp.range.to   : defTo;
+
+  var head = '<div class="phdr"><div><h2>⚡ OT Load — ชม. OT ต่อคนต่อวัน '+srcBadge+'</h2>'+
     '<div class="sub">'+esc(monLabel)+' · '+(state.dept==='ALL'?'ทุกแผนก':esc(DEPT_LABELS[state.dept]))+
-    ' · รวม OT '+totOT.toLocaleString()+' ชม · '+(crit?('<span style="color:#E24B4A;font-weight:700">'+crit+' ทีมวิกฤต</span>'):'ไม่มีทีมวิกฤต')+'</div></div>'+
-    '<div><input type="date" class="input" value="'+state.date+'" onchange="setDate(this.value)" style="width:auto"></div></div>';
-  if (!rows.length) return head+'<div class="card"><div class="empty"><div class="ico">⚡</div><div>ไม่มีข้อมูล roster เดือนนี้ — Import/Auto Fill ก่อน</div></div></div>';
+    ' · รวม OT '+totOT.toLocaleString()+' ชม'+(totHol?(' (นักขัตฯ '+totHol.toLocaleString()+')'):'')+
+    ' · '+(crit?('<span style="color:#E24B4A;font-weight:700">'+crit+' ทีมวิกฤต</span>'):'ไม่มีทีมวิกฤต')+'</div></div>'+
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">'+
+      '<input type="date" class="input" id="mpFrom" value="'+fromVal+'" style="width:auto" title="วันเริ่ม MANPOWER">'+
+      '<input type="date" class="input" id="mpTo" value="'+toVal+'" style="width:auto" title="วันสิ้นสุด MANPOWER">'+
+      '<button class="btn btn-secondary btn-sm" onclick="fetchManpowerOT()" title="อ่าน OT จาก MANPOWER tab ของไฟล์ Assignment รายวันใน Drive">📥 อ่านจาก MANPOWER</button>'+
+      (source==='manpower'?'<button class="btn btn-ghost btn-sm" onclick="state.otSource=\'roster\';render()" title="กลับไปคำนวณจากกะ">↺ จาก Roster</button>':'')+
+      '<input type="date" class="input" value="'+state.date+'" onchange="setDate(this.value)" style="width:auto;margin-left:6px">'+
+    '</div></div>';
+
+  if (!rows.length) return head+'<div class="card"><div class="empty"><div class="ico">⚡</div><div>ไม่มีข้อมูล — '+(source==='manpower'?'กด 📥 อ่านจาก MANPOWER':'Import/Auto Fill roster ก่อน')+'</div></div></div>';
+
   var bars = rows.map(function(r){
     var bd = band(r.perDay), w = Math.max(2, r.perDay/maxPd*100);
+    var split = (r.otHol>0 && r.otTotal>0) ? '<div style="position:absolute;left:0;top:0;width:'+w+'%;height:100%;border-radius:4px;display:flex;overflow:hidden">'+
+        '<div style="flex:'+r.ot+';background:'+bd.c+';"></div>'+
+        '<div style="flex:'+r.otHol+';background:#9b59b6;"></div></div>'
+      : '<div style="width:'+w+'%;background:'+bd.c+';height:100%;border-radius:4px;min-width:2px"></div>';
+    var detail = r.perDay.toFixed(2)+' ชม · OT '+r.otTotal.toLocaleString()+(r.otHol?(' (นักขัตฯ '+r.otHol+')'):'')+(source==='manpower'?(' · '+r.days+' วัน'):'');
     return '<div style="display:flex;align-items:center;gap:10px;margin:6px 0">'+
-      '<div style="width:120px;font-size:12px;font-weight:700;text-align:right">'+esc(r.team)+' <span style="color:var(--sub);font-weight:400">('+r.staff+')</span></div>'+
+      '<div style="width:140px;font-size:12px;font-weight:700;text-align:right">'+esc(TEAM_LABELS[r.team]||r.team)+' <span style="color:var(--sub);font-weight:400">('+esc(r.team)+' · '+r.staff+')</span></div>'+
       '<div style="flex:1;background:var(--bg2);border-radius:4px;height:22px;position:relative">'+
-        '<div style="width:'+w+'%;background:'+bd.c+';height:100%;border-radius:4px;min-width:2px"></div>'+
-        '<span style="position:absolute;left:8px;top:0;line-height:22px;font-size:11px;font-weight:700;color:#1a2b42">'+r.perDay.toFixed(2)+' ชม · OT รวม '+r.ot.toLocaleString()+'</span>'+
+        split+
+        '<span style="position:absolute;left:8px;top:0;line-height:22px;font-size:11px;font-weight:700;color:#1a2b42">'+esc(detail)+'</span>'+
       '</div></div>';
   }).join('');
   var legend = '<div style="display:flex;flex-wrap:wrap;gap:14px;margin-top:14px;font-size:11px;color:var(--sub)">'+
-    [['#E24B4A','วิกฤต ≥6'],['#EF9F27','สูง ≥2.5'],['#FAC775','กลาง 1.5-2.5'],['#9FE1CB','ต่ำ <1.5']].map(function(x){
+    [['#E24B4A','วิกฤต ≥6'],['#EF9F27','สูง ≥2.5'],['#FAC775','กลาง 1.5-2.5'],['#9FE1CB','ต่ำ <1.5'],['#9b59b6','OT นักขัตฯ']].map(function(x){
       return '<span style="display:flex;align-items:center;gap:4px"><span style="width:10px;height:10px;border-radius:2px;background:'+x[0]+'"></span>'+x[1]+'</span>';
     }).join('')+'</div>';
-  return head+'<div class="card"><div style="font-size:12px;color:var(--sub);margin-bottom:10px">บาร์ยาว = แต่ละคนทำ OT มากต่อวัน (OT จากกะ >8 ชม. + OT ก่อน/หลังที่บันทึก ÷ จำนวนคน × วันในเดือน)</div>'+bars+legend+'</div>';
+  var note = source==='manpower'
+    ? 'จาก MANPOWER tab ของไฟล์ Assignment รายวัน (Drive) · OT รวม = OT ปกติ + OT นักขัตฯ ÷ คน × วันที่มีข้อมูล'
+    : 'คำนวณจากกะ (กะ >8 ชม. ส่วนเกิน + OT ก่อน/หลังที่บันทึก) ÷ คน × วันในเดือน';
+  return head+'<div class="card"><div style="font-size:12px;color:var(--sub);margin-bottom:10px">'+note+'</div>'+bars+legend+'</div>';
 }
 
 /* ── LL Desk — time-block desk model (baggage-tracing, not flights) ─── */

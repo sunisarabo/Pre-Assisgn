@@ -39,6 +39,7 @@ var CFG = {
   ROSTER_TAB:       'Roster',   // tab name inside the roster spreadsheet
   ROSTER_SRC_FILE_ID: '1acD7TSmlSdd-MjT3gqYkP6C-SW4JkqEXIRk74JhhHKU',  // the REAL manual monthly roster (read-only source)
   LL_SRC_FILE_ID:   '1w3UPzG3j6SNgsfxszTdMet_I4gSC2ZD37LE_lGAkVcw',  // LL (baggage-tracing) daily-assignment workbook in Drive
+  ASSIGN_FOLDER_ID: '1qV5UWoAS6MSkEGm6bVDyCpYLwqugLc0o',  // daily Assignment workbooks (per day 01MAY..31MAY) — MANPOWER tab reads OT
   DATE_TAB_FORMAT:  'ddMMM',    // e.g. 13MAY  — matches BotConfig in Pax Manpower
 
   ASSIGNMENT_HEADERS: ['Date','Team','Flight','FI','Role','Slot','EmpID','EmpName','At','By'],
@@ -621,6 +622,111 @@ function importLLFromDrive(body) {
 
   return { ok:true, fileId:srcId, team:'LL', staff:staff, cells:cells,
            n:cells.length, staffCount:staff.length, days:days };
+}
+
+// ── Read OT per team per day from the daily Assignment workbooks ──────
+// Each daily file (name "01MAY26" / "16MAY26") has a MANPOWER tab with
+// per-team rows: total staff, on-roster, leaves, training, actual work,
+// OT total (excl. holiday), OT holiday (x1). We list the folder, parse
+// names → ISO date, filter to [from..to], open MANPOWER, auto-detect
+// the header + OT columns, map team labels → canonical team codes
+// (via normalizeTeam), aggregate, and return per-team and per-day rows
+// + which files we couldn't read. Read-only.
+function importManpowerOT(body) {
+  var folderId = (body && body.folderId) || CFG.ASSIGN_FOLDER_ID;
+  if (!folderId) throw new Error('importManpowerOT: no assignment folder id');
+  var from = (body && body.from) ? _toISO(body.from) : '';
+  var to   = (body && body.to)   ? _toISO(body.to)   : '';
+  var MON = {JAN:1,FEB:2,MAR:3,APR:4,MAY:5,JUN:6,JUL:7,AUG:8,SEP:9,OCT:10,NOV:11,DEC:12};
+  function num(v){
+    var s = String(v==null?'':v).trim().replace(/,/g,'');
+    if (!s || s==='-' || s==='—') return 0;
+    var n = parseFloat(s); return isNaN(n) ? 0 : n;
+  }
+  function mapTeamLabel(label){
+    var raw = String(label||'').trim();
+    if (!raw) return null;
+    if (/^(รวม|TOTAL|GRAND)/i.test(raw)) return null;
+    // "Team (EK)" / "Team  (SV/WK)" / "Team ( CHARTER) ไม่รวมGloblex"
+    var m = raw.match(/\(\s*([^)]+?)\s*\)/);
+    if (m) return normalizeTeam(m[1]) || normalizeTeam(raw);
+    return normalizeTeam(raw);
+  }
+
+  var folder = DriveApp.getFolderById(folderId);
+  var summary = {}, perDay = [], files = [];
+
+  function visit(it){
+    while (it.hasNext()){
+      var f = it.next();
+      var nm = f.getName().trim();
+      var dm = nm.toUpperCase().match(/(\d{1,2})\s*([A-Z]{3})\s*(\d{2})?/);
+      if (!dm || !MON[dm[2]]) { files.push({name:nm, ok:false, reason:'name'}); continue; }
+      var y = dm[3] ? 2000+(+dm[3]) : new Date().getFullYear();
+      var iso = y+'-'+_p(MON[dm[2]])+'-'+_p(+dm[1]);
+      if (from && iso < from) continue;
+      if (to   && iso > to)   continue;
+      try {
+        var ss = SpreadsheetApp.openById(f.getId());
+        var sh = null;
+        ss.getSheets().forEach(function(x){ if (!sh && /MANPOWER/i.test(x.getName())) sh = x; });
+        if (!sh) { files.push({name:nm, ok:false, date:iso, reason:'no MANPOWER tab'}); continue; }
+        var vals = sh.getDataRange().getDisplayValues();
+        if (!vals.length) { files.push({name:nm, ok:false, date:iso, reason:'empty'}); continue; }
+
+        // Header row = first row whose first cell looks like ทีม/Team
+        var hdr = -1;
+        for (var r=0; r<Math.min(vals.length,15); r++){
+          var c0 = String(vals[r][0]||'').trim();
+          if (/^(ทีม|TEAM)\b/i.test(c0)) { hdr = r; break; }
+        }
+        if (hdr < 0) { files.push({name:nm, ok:false, date:iso, reason:'no header'}); continue; }
+
+        // OT columns — scan the header row + 3 rows above/below for keywords
+        var span = vals.slice(Math.max(0,hdr-3), Math.min(vals.length,hdr+4));
+        var otCol = -1, otHCol = -1;
+        for (var c=0; c<vals[hdr].length; c++){
+          var concat = span.map(function(rr){return String(rr[c]||'');}).join(' ').toLowerCase();
+          var isOT = (concat.indexOf('โอที')>=0 || /\bot\b/.test(concat) || concat.indexOf('overtime')>=0);
+          if (!isOT) continue;
+          var isHol = (concat.indexOf('นักขัต')>=0 || concat.indexOf('x1')>=0 || concat.indexOf('holiday')>=0);
+          if (isHol && otHCol < 0) otHCol = c;
+          else if (!isHol && otCol < 0) otCol = c;
+        }
+        // Fallback to observed indices when header text is missing
+        if (otCol  < 0) otCol  = 10;
+        if (otHCol < 0) otHCol = 11;
+
+        var rowsHere = 0;
+        for (var rr=hdr+1; rr<vals.length; rr++){
+          var team = mapTeamLabel(vals[rr][0]);
+          if (!team) continue;
+          var ot  = num(vals[rr][otCol]);
+          var oth = num(vals[rr][otHCol]);
+          if (ot===0 && oth===0) continue;
+          if (!summary[team]) summary[team] = {ot:0, otHol:0, days:0};
+          summary[team].ot    += ot;
+          summary[team].otHol += oth;
+          summary[team].days  += 1;
+          perDay.push({team:team, date:iso, ot:ot, otHol:oth});
+          rowsHere++;
+        }
+        files.push({name:nm, date:iso, ok:true, rows:rowsHere});
+      } catch(e){
+        files.push({name:nm, date:iso, ok:false, reason:String(e && e.message || e)});
+      }
+    }
+  }
+
+  visit(folder.getFilesByType(MimeType.GOOGLE_SHEETS));
+  // Some daily files may be uploaded as .xlsx — try those too
+  try { visit(folder.getFilesByType(MimeType.MICROSOFT_EXCEL)); } catch(e){}
+
+  return {
+    ok: true, folderId: folderId, from: from, to: to,
+    summary: summary, perDay: perDay, files: files,
+    teams: Object.keys(summary).length, daysCovered: perDay.length
+  };
 }
 
 // body: { cells: [ {key, code}, ... ] }  — code '' / null = delete the cell
