@@ -235,13 +235,21 @@ function normalizeTeam(rawTeam) {
   if (canon.indexOf(s) >= 0) return s;
   if (s === 'CHARTER' || s === 'CHARTER TEAM') return 'CHARTER';
   if (s.indexOf('CHINA') >= 0) return 'CHN';
-  // Porter / admin sub-units tracked separately — drop
-  if (s.indexOf('PORTER') >= 0 || s === 'OFFICE' || s.indexOf('ADMIN') >= 0
-      || s === 'DOC') return null;
-  // Baggage / Lost & Found → LL department team
+  // Baggage / Lost & Found → LL department team (before generic admin/porter
+  // mappers, so 'PORTER LL' / 'ADMIN LL' route to LL sub-codes below).
+  if (s.indexOf('PORTER LL') >= 0) return 'PORTER_LL';
+  if (s.indexOf('ADMIN LL')  >= 0) return 'ADMIN_LL';
   if (s === 'LL' || s === 'BSA' || s === 'BSS' || s === 'SBSA'
       || s.indexOf('LOST') >= 0 || s.indexOf('BAGGAGE') >= 0
       || s.indexOf('ติดตามสัมภาระ') >= 0 || s.indexOf('สัมภาระ') >= 0) return 'LL';
+  // Porter / admin / office sub-units — keep as distinct teams (per v2.2
+  // §3.1) instead of dropping, so OT/staff/reports cover every sub-unit.
+  if (s.indexOf('PORTER CREWSIGN') >= 0 || s.indexOf('CREWSIGN') >= 0) return 'PORTER_CW';
+  if (s.indexOf('ADMIN PORTER') >= 0) return 'ADMIN_PT';
+  if (s.indexOf('ADMIN DOC')   >= 0 || s === 'DOC') return 'ADMIN_DOC';
+  if (s.indexOf('ADMIN')   >= 0) return 'ADMIN_DOC';
+  if (s.indexOf('PORTER')  >= 0) return 'PORTER';
+  if (s === 'OFFICE') return 'OFFICE';
   // Slash-separated: take first airline code, look up team
   var first = s.split(/[\/,]/)[0].trim();
   if (AIRLINE_TO_TEAM[first]) return AIRLINE_TO_TEAM[first];
@@ -258,7 +266,11 @@ function normalizePosition(rawPos) {
   if (s.indexOf('senior passenger') >= 0 || s.indexOf('senior baggage') >= 0
       || s.indexOf('act. senior') >= 0 || s.indexOf('acting senior') >= 0) return 'SNR';
   if (s.indexOf('agent') >= 0) return 'PSA';
-  if (s.indexOf('porter') >= 0) return null;  // porters tracked separately
+  // Include porter / admin / office staff (mapped as PSA level) so their
+  // sub-unit teams (PORTER, PORTER_CW, ADMIN_*, OFFICE) show OT, roster
+  // counts and reports instead of staying empty.
+  if (s.indexOf('porter') >= 0 || s.indexOf('admin') >= 0
+      || s.indexOf('office') >= 0 || s.indexOf('clerk') >= 0) return 'PSA';
   return null;
 }
 

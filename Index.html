@@ -308,12 +308,16 @@ table.roster td.hrs { background:var(--bg); font-weight:700; }
 'use strict';
 /* Same data structures as PROTOTYPE-CLAUDE — just different UI */
 
-var TEAMS = ['EK','SQ','QR','CHN','SU','AK','TR','JQ','KC','EY','TK','PG','WY','CHARTER','PVT','WK','LL'];
-var TEAM_LABELS = {EK:'Emirates',SQ:'Singapore',QR:'Qatar',CHN:'China',SU:'Aeroflot',AK:'AirAsia',TR:'Scoot',JQ:'Jetstar',KC:'Korean',EY:'Etihad',TK:'Turkish',PG:'Bangkok Air',WY:'Oman Air',CHARTER:'Charter',PVT:'Private',WK:'Saudia',LL:'Lost & Found'};
+var TEAMS = ['EK','SQ','QR','CHN','SU','AK','TR','JQ','KC','EY','TK','PG','WY','CHARTER','PVT','WK',
+  'PORTER','PORTER_CW','ADMIN_DOC','ADMIN_PT','OFFICE',
+  'LL','PORTER_LL','ADMIN_LL'];
+var TEAM_LABELS = {EK:'Emirates',SQ:'Singapore',QR:'Qatar',CHN:'China',SU:'Aeroflot',AK:'AirAsia',TR:'Scoot',JQ:'Jetstar',KC:'Korean',EY:'Etihad',TK:'Turkish',PG:'Bangkok Air',WY:'Oman Air',CHARTER:'Charter',PVT:'Private',WK:'Saudia',
+  PORTER:'Porter',PORTER_CW:'Porter Crewsign',ADMIN_DOC:'Admin Doc',ADMIN_PT:'Admin Porter',OFFICE:'Office',
+  LL:'Lost & Found',PORTER_LL:'Porter LL',ADMIN_LL:'Admin LL'};
 
 /* Department mapping: PSA = การโดยสาร, LL = ติดตามสัมภาระ */
 var DEPT_LABELS = {ALL:'ทุกแผนก', PSA:'การโดยสาร (PSA)', LL:'ติดตามสัมภาระ (LL)'};
-var TEAM_DEPT = {LL:'LL'}; // any team not in this map → PSA
+var TEAM_DEPT = {LL:'LL', PORTER_LL:'LL', ADMIN_LL:'LL'}; // any team not in this map → PSA
 function teamDept(t){return TEAM_DEPT[t] || 'PSA';}
 function deptTeams(d){
   if (d === 'ALL') return TEAMS;
@@ -1092,7 +1096,7 @@ var state = {
 
 var dom = document.getElementById('app');
 var LS_KEY = 'psahkt_classic_live20260504';
-var BUILD = 'lldesk-llstaff-v30-2026-05-16';
+var BUILD = 'subunit-teams-v31-2026-05-16';
 
 function _lsSaveCore() { try { localStorage.setItem(LS_KEY, JSON.stringify({staff:state.staff, flights:state.flights, assignments:state.assignments, roster:state.roster, swaps:state.swaps, dark:state.dark, checkin:state.checkin, driveSyncUrl:state.driveSyncUrl, driveLastSync:state.driveLastSync, driveLastCount:state.driveLastCount})); } catch(e){} }
 function lsSave() { _lsSaveCore(); try { scheduleApiSync(); } catch(e){} try { scheduleRosterSync(); } catch(e){} }
