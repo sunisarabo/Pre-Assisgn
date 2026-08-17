@@ -184,3 +184,36 @@ isAuthorized(email)
 | Flight ไม่มา | column header ไม่ตรง | ดู `_colMap(headers, {...})` ใน `pullFlights` เพิ่ม alias |
 | `team: null` | airline ไม่อยู่ใน `AIRLINE_TO_TEAM` | เพิ่มใน mapping ตอนต้นไฟล์ |
 | Lock timeout | มีคน write นาน | เพิ่ม `tryLock(15000)` ถ้าเกิดบ่อย |
+
+---
+
+## 8. Time Attendance — เช็คอิน/เช็คเอาท์ · ขอ OT · ขอลา (พนักงาน Outsource)
+
+### 8.1 โครงสร้างข้อมูล
+สามแท็บใหม่ ถูกสร้าง **อัตโนมัติ** ในไฟล์ Roster DB (`CFG.ROSTER_FILE_ID`):
+
+| Tab | บทบาท |
+|-----|-------|
+| `Outsource` | ทะเบียนพนักงาน outsource (EmpID, ชื่อ, Vendor, Team, Email, สัญญา) |
+| `Attendance` | บันทึกลงเวลา 1 แถว/คน/วัน (In/Out ประทับเวลาโดย **server**, ชม.ทำงาน, OT, ธงเตือน) |
+| `Requests` | คำขอ OT / ลา + ผลอนุมัติ (ReqID เช่น `OT-20260817-01`, `LV-…`) |
+
+### 8.2 สิทธิ์การใช้งาน
+- **ผู้อยู่ใน Users tab (writer):** ลงเวลาแทนใครก็ได้ · แก้เวลาย้อนหลัง · อนุมัติ/ไม่อนุมัติคำขอ · จัดการทะเบียน Outsource
+- **พนักงานทั่วไปในโดเมน:** ลงเวลา **ของตัวเองเท่านั้น** — ระบบจับคู่บัญชี Google กับพนักงานผ่านคอลัมน์ `Email` ใน Outsource tab (หรือคอลัมน์ `EmpID` ใน Users tab)
+- อนุมัติคำขอของตัวเองไม่ได้ · เวลา punch มาจากนาฬิกา server เสมอ (browser แก้ไม่ได้)
+
+### 8.3 Logic สำคัญ
+- **สาย:** เข้าช้ากว่ากะใน roster เกิน 15 นาที → ธง `LATE` (แก้ได้ที่ `ATT.LATE_GRACE_MIN`)
+- **OT:** ชม.ทำงานจริงที่เกินความยาวกะ ปัดลงทีละ 30 นาที; ถ้าเกินจำนวนที่อนุมัติ → ธง `OT_UNAPPROVED`
+- **กะข้ามคืน:** เช็คเอาท์เวลาน้อยกว่าเช็คอิน → ระบบตีเป็นวันถัดไปให้เอง
+- **อนุมัติลา:** เขียนรหัสลา (SL/BL/AL/Vac) ลง roster ทุกวันในช่วงที่ขอ — Monthly Roster / Daily Ops เห็นทันที; ถ้ากลับคำอนุมัติหรือยกเลิก ระบบคืนรหัสกะเดิมให้
+
+### 8.4 Import ไฟล์ Vendor
+หน้า **Check-In / Out → ทะเบียน Outsource → 📥 Import ไฟล์ Vendor** รองรับไฟล์รายงานส่งแรงงานรายเดือน
+(เช่น `Jan - May 2026Globex.xlsx`): บล็อกละคน (กะการทำงาน / OT1.5 / OT1 / OT3), กะแบบช่วงเวลา `08-17`,
+ปี พ.ศ. → ค.ศ. อัตโนมัติ. ระบบลงทะเบียนพนักงาน + เขียนกะลง roster ให้.
+> ไฟล์ `.xlsx` ต้องเปิดใน Google Sheets แล้ว **File → Save as Google Sheets** ก่อน (หรือเปิด Advanced Drive Service ใน Apps Script เพื่อให้แปลงอัตโนมัติ)
+
+### 8.5 ทดสอบ
+รันใน Apps Script editor: `TEST_attBootstrap`, `TEST_outsource`, `TEST_attendance`, `TEST_requests`, `TEST_attSummary`

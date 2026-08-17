@@ -1557,6 +1557,8 @@ var NAV = [
   {id:'support', label:'Support', icon:'🆘'},
   {id:'gap', label:'Gap Analysis', icon:'🔍'},
   {id:'roster', label:'Monthly Roster', icon:'🗓️'},
+  {id:'attend', label:'Check-In / Out', icon:'🕒'},
+  {id:'requests', label:'OT & Leave', icon:'📝'},
   {id:'otload', label:'OT Load', icon:'⚡'},
   {id:'lldesk', label:'LL Desk', icon:'🧳'},
   {id:'master', label:'Master Data', icon:'👥'},
@@ -1648,13 +1650,15 @@ function renderView() {
     support: renderSupport,
     gap: renderGap,
     roster: renderRoster,
+    attend: renderAttend,
+    requests: renderRequests,
     master: renderMaster,
     reports: renderReports,
     sources: renderSources,
     users: renderUsers,
     codes: renderCodes
   };
-  if (state.view === 'checkin') state.view = 'dashboard';   // Check-In removed
+  if (state.view === 'checkin') state.view = 'attend';   // legacy id → Time Attendance
   return (fns[state.view] || renderDashboard)();
 }
 
@@ -4005,6 +4009,718 @@ function renderCodes() {
 }
 
 /* ── Init ─── */
+
+/* ══════════════════════════════════════════════════════════════════════
+   TIME & ATTENDANCE (Outsource) — check-in / check-out · OT · Leave
+   ──────────────────────────────────────────────────────────────────────
+   Server-backed (Apps Script): punches are stamped by the SERVER clock,
+   never the browser, and every write goes through the same Users-tab
+   gate as the rest of the app. Opened as a plain file (no bridge) the
+   section shows a banner and stays read-only — an offline punch that
+   never reaches the sheet is worse than no punch.
+
+   Two populations share one pipeline: vendor staff from the Outsource
+   registry (src OUT) and staff-master employees (src PSA). Shift code,
+   late/early flags and OT hours all come from the roster the rest of the
+   app already maintains.
+   ════════════════════════════════════════════════════════════════════ */
+var ATT_LEAVE = {AL:'ลาพักร้อน · Annual', SL:'ลาป่วย · Sick', BL:'ลากิจ · Personal', Vac:'Vacation'};
+var ATT_FLAG_LABEL = {
+  LATE:          ['🟡 สาย', 'badge-amber'],
+  EARLY_OUT:     ['🟠 ออกก่อน', 'badge-amber'],
+  EARLY_IN:      ['🔵 เข้าก่อนมาก', 'badge-blue'],
+  NO_OUT:        ['🔴 ไม่ได้เช็คเอาท์', 'badge-red'],
+  NO_SHIFT:      ['⚪ ไม่มีกะใน roster', ''],
+  WORK_ON_OFF:   ['⚠ ทำงานวันหยุด', 'badge-purple'],
+  WORK_ON_LEAVE: ['⚠ ทำงานวันลา', 'badge-purple'],
+  OT_UNAPPROVED: ['⚡ OT ยังไม่อนุมัติ', 'badge-red']
+};
+
+state.att = {
+  loaded:false, busy:false, offline:false, err:'',
+  key:'', me:'', canWrite:false, myEmpId:'',
+  tab:'board', reqTab:'approvals', scope:'OUT', reqFilter:'PENDING',
+  from:'', to:'',
+  outsource:[], records:[], requests:[]
+};
+
+function attMonthStart(iso){ return String(iso||'').slice(0,7) + '-01'; }
+function attRangeKey(){ return state.date+'|'+state.att.from+'|'+state.att.to; }
+
+/* Load (or reload) everything this section needs in ONE server call. */
+async function attLoad(force){
+  if (!state.att.from) state.att.from = attMonthStart(state.date);
+  if (!state.att.to || state.att.to < state.date) state.att.to = state.date;
+  var key = attRangeKey();
+  if (!force && state.att.busy) return;
+  if (!force && state.att.loaded && state.att.key === key) return;
+  if (!gsAvailable()){ state.att.offline = true; state.att.loaded = true; state.att.key = key; render(); return; }
+  state.att.busy = true; state.att.key = key;
+  try {
+    var d = await gsRun('attendanceBootstrap', state.date, state.att.from, state.att.to);
+    if (d && d.error) throw new Error(d.error);
+    state.att.offline   = false;
+    state.att.err       = '';
+    state.att.me        = d.me || '';
+    state.att.canWrite  = !!d.canWrite;
+    state.att.myEmpId   = d.myEmpId || '';
+    state.att.outsource = d.outsource || [];
+    state.att.records   = d.attendance || [];
+    state.att.requests  = d.requests || [];
+    state.att.loaded    = true;
+  } catch(e){
+    state.att.err = e.message || String(e);
+    state.att.loaded = true;
+  } finally {
+    state.att.busy = false;
+    render();
+  }
+}
+/* Called from renderView — refetch when the date/range changed. */
+function attEnsure(){
+  if (state.att.busy) return;
+  if (!state.att.loaded || state.att.key !== attRangeKey()) setTimeout(function(){ attLoad(false); }, 0);
+}
+window.attReload = function(){ attLoad(true); };
+
+/* ── people: Outsource registry + (optionally) the staff master ── */
+function attMasterPeople(){
+  return state.staff.filter(function(s){ return s.active && inDept(s); })
+    .map(function(s){ return {i:s.i, n:s.n, ln:s.ln, nth:s.nth||'', t:s.t, p:s.p, vendor:'', src:'PSA', active:true}; });
+}
+function attPeople(){
+  var out = (state.att.outsource||[]).filter(function(s){ return s.active !== false; })
+    .filter(function(s){ return state.dept === 'ALL' || teamDept(s.t) === state.dept || !s.t; });
+  var pool = state.att.scope === 'OUT' ? out
+           : state.att.scope === 'PSA' ? attMasterPeople()
+           : out.concat(attMasterPeople());
+  if (state.team !== 'ALL') pool = pool.filter(function(s){ return s.t === state.team; });
+  return pool.sort(function(a,b){
+    if (a.t !== b.t) return a.t < b.t ? -1 : 1;
+    return a.n < b.n ? -1 : a.n > b.n ? 1 : 0;
+  });
+}
+function attFindPerson(empId){
+  var all = (state.att.outsource||[]).concat(attMasterPeople());
+  return all.find(function(s){ return s.i === empId; }) || null;
+}
+function attRecMap(date){
+  var m = {};
+  (state.att.records||[]).forEach(function(r){ if (r.date === date) m[r.empId] = r; });
+  return m;
+}
+function attReqsFor(empId){
+  return (state.att.requests||[]).filter(function(q){ return q.empId === empId; });
+}
+/* Approved leave covering a date (roster may not be reloaded yet). */
+function attLeaveOn(empId, date){
+  return (state.att.requests||[]).find(function(q){
+    return q.empId===empId && q.type==='LEAVE' && q.status==='APPROVED'
+        && q.dateFrom <= date && q.dateTo >= date;
+  }) || null;
+}
+function attShiftOf(person, date){
+  var code = state.roster[person.t+'-'+date+'-'+person.i] || '';
+  var info = lookupShift(code);
+  return {code:code, info:info,
+          label: info && info.kind==='WORK' ? info.in+'–'+info.out : (info ? info.label : '—')};
+}
+function attFlagBadges(flags){
+  return (flags||[]).map(function(f){
+    var d = ATT_FLAG_LABEL[f] || [f, ''];
+    return '<span class="badge '+d[1]+'" style="font-size:9px">'+esc(d[0])+'</span>';
+  }).join(' ');
+}
+function attHrs(v){ return v ? (Math.round(v*100)/100).toFixed(2) : '—'; }
+function attTime(stamp){ var m = String(stamp||'').match(/ (\d{2}:\d{2})$/); return m ? m[1] : (stamp ? esc(stamp) : '—'); }
+function attCanEdit(){ return !state.att.offline && state.att.canWrite; }
+
+/* ── server calls ── */
+async function attCall(fn, body, okMsg){
+  if (state.att.offline){ toast('⛔ ต้องเปิดผ่าน Web App URL จึงจะบันทึกได้'); return null; }
+  try {
+    var d = await gsRun(fn, body);
+    if (d && d.error) throw new Error(d.error);
+    if (okMsg) toast(okMsg);
+    await attLoad(true);
+    return d;
+  } catch(e){ toast('❌ '+(e.message||e)); return null; }
+}
+window.attPunch = async function(empId, kind){
+  var p = attFindPerson(empId);
+  var d = await attCall('punchAttendance', {empId:empId, kind:kind, date:state.date}, null);
+  if (!d) return;
+  if (d.already) toast('ℹ ' + (p?p.n:empId) + ' บันทึก ' + (kind==='IN'?'เช็คอิน':'เช็คเอาท์') + ' ไว้แล้ว');
+  else toast((kind==='IN'?'✅ เช็คอิน ':'🏁 เช็คเอาท์ ') + (p?p.n:empId) + ' ' + attTime(kind==='IN'?d.record.inAt:d.record.outAt));
+};
+window.attEditRow = function(empId){
+  var p = attFindPerson(empId), rec = attRecMap(state.date)[empId] || {};
+  var sh = p ? attShiftOf(p, state.date) : {label:'—', code:''};
+  attModal('แก้เวลา · Edit punch — '+esc(p?p.n+' '+p.ln:empId), `
+    <div class="sub" style="margin-bottom:10px">${esc(state.date)} · กะ <b>${esc(sh.code||'—')}</b> ${esc(sh.label)}</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <label>เข้างาน · In<input id="attIn" type="time" class="input" value="${esc(attTime(rec.inAt)==='—'?'':attTime(rec.inAt))}"></label>
+      <label>ออกงาน · Out<input id="attOut" type="time" class="input" value="${esc(attTime(rec.outAt)==='—'?'':attTime(rec.outAt))}"></label>
+    </div>
+    <label style="display:block;margin-top:10px">หมายเหตุ · Note<input id="attNote" class="input" value="${esc(rec.note||'')}" placeholder="เหตุผลที่แก้เวลา"></label>
+    <div style="margin-top:8px;font-size:11px;color:var(--sub)">เวลาว่าง = ล้างการลงเวลานั้น · ออกก่อนเข้า = ถือเป็นกะข้ามคืน</div>`,
+    [{label:'🗑 ลบแถวนี้', cls:'btn-secondary', fn:'attSaveRow(\''+empId+'\',true)'},
+     {label:'💾 บันทึก', cls:'btn-primary', fn:'attSaveRow(\''+empId+'\',false)'}]);
+};
+window.attSaveRow = async function(empId, remove){
+  var body = {date:state.date, empId:empId};
+  if (remove){ if (!confirm('ลบข้อมูลลงเวลาของวันนี้?')) return; body.remove = true; }
+  else {
+    body.inAt  = (document.getElementById('attIn')||{}).value || '';
+    body.outAt = (document.getElementById('attOut')||{}).value || '';
+    body.note  = (document.getElementById('attNote')||{}).value || '';
+  }
+  attCloseModal();
+  await attCall('saveAttendance', body, remove ? '🗑 ลบแล้ว' : '💾 บันทึกเวลาแล้ว');
+};
+
+/* ── modal helper (matches the app's existing modal markup) ── */
+function attModal(title, bodyHtml, buttons){
+  attCloseModal();
+  var btns = (buttons||[]).map(function(b){
+    return '<button class="btn '+(b.cls||'btn-secondary')+'" onclick="'+b.fn+'">'+b.label+'</button>';
+  }).join('');
+  var html = '<div class="modal on" id="attModal" onclick="if(event.target===this)attCloseModal()">'+
+    '<div class="modal-box" style="max-width:560px">'+
+      '<div class="modal-hdr"><h3>'+title+'</h3>'+
+        '<button class="btn btn-ghost btn-sm" onclick="attCloseModal()">×</button></div>'+
+      '<div>'+bodyHtml+'</div>'+
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">'+
+        '<button class="btn btn-secondary" onclick="attCloseModal()">ยกเลิก</button>'+btns+'</div>'+
+    '</div></div>';
+  var d = document.createElement('div'); d.innerHTML = html; document.body.appendChild(d.firstChild);
+}
+window.attCloseModal = function(){ var m = document.getElementById('attModal'); if (m) m.remove(); };
+
+/* ── OT / Leave requests ── */
+window.attOpenReq = function(type, empId){
+  var pool = attPeople();
+  if (empId && !pool.some(function(s){return s.i===empId;})){
+    var p = attFindPerson(empId); if (p) pool = [p].concat(pool);
+  }
+  var opts = pool.map(function(s){
+    return '<option value="'+esc(s.i)+'"'+(s.i===empId?' selected':'')+'>'+
+      esc(s.i+' · '+s.n+' '+s.ln+(s.vendor?' ('+s.vendor+')':'')+' · '+(s.t||'-'))+'</option>';
+  }).join('');
+  var isOT = type === 'OT';
+  attModal((isOT?'⚡ ขอ OT · OT request':'🌴 ขอลา · Leave request'), `
+    <label style="display:block">พนักงาน · Staff
+      <select id="reqEmp" class="select">${opts}</select></label>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">
+      <label>ตั้งแต่วันที่ · From<input id="reqFrom" type="date" class="input" value="${esc(state.date)}"></label>
+      <label>ถึงวันที่ · To<input id="reqTo" type="date" class="input" value="${esc(state.date)}"></label>
+    </div>
+    ${isOT ? `
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:10px">
+      <label>ชั่วโมง/วัน · Hours<input id="reqHours" type="number" class="input" step="0.5" min="0.5" max="12" value="2"></label>
+      <label>เริ่ม · From<input id="reqTimeFrom" type="time" class="input"></label>
+      <label>ถึง · To<input id="reqTimeTo" type="time" class="input"></label>
+    </div>` : `
+    <label style="display:block;margin-top:10px">ประเภทการลา · Leave type
+      <select id="reqSub" class="select">${Object.keys(ATT_LEAVE).map(function(k){
+        return '<option value="'+k+'">'+esc(k+' — '+ATT_LEAVE[k])+'</option>';}).join('')}</select></label>`}
+    <label style="display:block;margin-top:10px">เหตุผล · Reason
+      <textarea id="reqReason" class="input" rows="2" placeholder="${isOT?'เช่น เที่ยวบิน delay / เสริมกะ':'เช่น ธุระส่วนตัว'}"></textarea></label>
+    <div style="margin-top:8px;font-size:11px;color:var(--sub)">
+      ${isOT ? 'OT ที่อนุมัติจะถูกใช้เทียบกับชั่วโมงจริงจากการลงเวลา (ส่วนเกินจะถูกทำเครื่องหมาย OT ยังไม่อนุมัติ)'
+             : 'เมื่ออนุมัติ ระบบจะเขียนรหัสการลาลง roster ให้อัตโนมัติทุกวันในช่วงที่ขอ'}
+    </div>`,
+    [{label:'📨 ส่งคำขอ', cls:'btn-primary', fn:'attSubmitReq(\''+type+'\')'}]);
+};
+window.attSubmitReq = async function(type){
+  function v(id){ var el = document.getElementById(id); return el ? el.value : ''; }
+  var body = {type:type, empId:v('reqEmp'), dateFrom:v('reqFrom'), dateTo:v('reqTo'), reason:v('reqReason')};
+  if (type === 'OT'){ body.hours = parseFloat(v('reqHours')); body.timeFrom = v('reqTimeFrom'); body.timeTo = v('reqTimeTo'); }
+  else body.subType = v('reqSub');
+  if (!body.empId){ toast('เลือกพนักงานก่อน'); return; }
+  if (!body.reason){ toast('กรุณาระบุเหตุผล'); return; }
+  attCloseModal();
+  var d = await attCall('submitRequest', body, null);
+  if (d) toast('📨 ส่งคำขอแล้ว · '+(d.reqId||''));
+};
+window.attDecide = function(reqId, decision){
+  var q = (state.att.requests||[]).find(function(x){ return x.reqId===reqId; });
+  if (!q) return;
+  attModal((decision==='APPROVE'?'✅ อนุมัติ · Approve':'❌ ไม่อนุมัติ · Reject')+' — '+esc(reqId), `
+    <div class="sub" style="margin-bottom:10px">
+      <b>${esc(q.name||q.empId)}</b> · ${esc(q.team||'-')} · ${esc(q.type)}${q.subType?' ('+esc(q.subType)+')':''}<br>
+      ${esc(q.dateFrom)}${q.dateTo!==q.dateFrom?' → '+esc(q.dateTo):''} · ${q.type==='OT'?esc(q.hours+' ชม./วัน'):esc(q.days+' วัน')}<br>
+      เหตุผล: ${esc(q.reason||'—')}
+    </div>
+    <label style="display:block">หมายเหตุผู้อนุมัติ · Note<input id="decNote" class="input" placeholder="ไม่บังคับ"></label>
+    ${q.type==='LEAVE' && decision==='APPROVE' ? '<div style="margin-top:8px;font-size:11px;color:var(--sub)">จะเขียนรหัส <b>'+esc(q.subType)+'</b> ลง roster ทีม '+esc(q.team)+' ทุกวันในช่วงที่ขอ (เก็บรหัสเดิมไว้ย้อนกลับได้)</div>' : ''}`,
+    [{label: decision==='APPROVE'?'✅ ยืนยันอนุมัติ':'❌ ยืนยันไม่อนุมัติ',
+      cls: decision==='APPROVE'?'btn-primary':'btn-secondary',
+      fn: 'attDecideGo(\''+reqId+'\',\''+decision+'\')'}]);
+};
+window.attDecideGo = async function(reqId, decision){
+  var note = (document.getElementById('decNote')||{}).value || '';
+  attCloseModal();
+  var d = await attCall('decideRequest', {reqId:reqId, decision:decision, note:note}, null);
+  if (d) toast((decision==='APPROVE'?'✅ อนุมัติแล้ว ':'❌ ไม่อนุมัติ ')+reqId);
+  // an approved leave rewrites roster codes — pull them back into state
+  if (d && state._apiOn) apiBootstrap();
+};
+window.attCancelReq = async function(reqId){
+  if (!confirm('ยกเลิกคำขอ '+reqId+' ?')) return;
+  var d = await attCall('cancelRequest', {reqId:reqId}, null);
+  if (d){ toast('🚫 ยกเลิกแล้ว '+reqId); if (state._apiOn) apiBootstrap(); }
+};
+
+/* ── Outsource registry ── */
+window.attStaffModal = function(empId){
+  var s = empId ? ((state.att.outsource||[]).find(function(x){return x.i===empId;}) || {}) : {};
+  var teams = deptTeams(state.dept);
+  attModal(empId ? '👷 แก้ไขพนักงาน Outsource' : '👷 เพิ่มพนักงาน Outsource', `
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <label>รหัสพนักงาน · ID *<input id="osId" class="input" value="${esc(s.i||'')}" ${empId?'readonly':''}></label>
+      <label>บริษัท/Vendor<input id="osVendor" class="input" value="${esc(s.vendor||'')}" placeholder="เช่น ABC Service"></label>
+      <label>ชื่อ (EN) *<input id="osName" class="input" value="${esc(s.n||'')}"></label>
+      <label>นามสกุล (EN)<input id="osSurname" class="input" value="${esc(s.ln||'')}"></label>
+      <label>ชื่อ-สกุล (ไทย)<input id="osNameTh" class="input" value="${esc(s.nth||'')}"></label>
+      <label>ทีม · Team *<input id="osTeam" class="input" list="osTeamList" value="${esc(s.t||'')}" placeholder="EK / LL / PORTER">
+        <datalist id="osTeamList">${teams.map(function(t){return '<option value="'+esc(t)+'">';}).join('')}</datalist></label>
+      <label>ตำแหน่ง · Position<input id="osPos" class="input" value="${esc(s.p||'PSA')}"></label>
+      <label>โทรศัพท์<input id="osPhone" class="input" value="${esc(s.phone||'')}"></label>
+      <label>อีเมล (สำหรับ self check-in)<input id="osEmail" class="input" value="${esc(s.email||'')}" placeholder="name@aotga.com"></label>
+      <label>สถานะ<select id="osActive" class="select">
+        <option value="Yes"${s.active===false?'':' selected'}>Active</option>
+        <option value="No"${s.active===false?' selected':''}>Inactive</option></select></label>
+      <label>เริ่มงาน<input id="osStart" type="date" class="input" value="${esc(s.start||'')}"></label>
+      <label>สิ้นสุดสัญญา<input id="osEnd" type="date" class="input" value="${esc(s.end||'')}"></label>
+    </div>
+    <label style="display:block;margin-top:10px">หมายเหตุ<input id="osNote" class="input" value="${esc(s.note||'')}"></label>
+    <div style="margin-top:8px;font-size:11px;color:var(--sub)">ทีมจำเป็นต้องมี — ใช้เป็น key ของ roster และการเขียนรหัสลา</div>`,
+    [{label:'💾 บันทึก', cls:'btn-primary', fn:'attSaveStaff()'}]);
+};
+window.attSaveStaff = async function(){
+  function v(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; }
+  var rec = {i:v('osId'), n:v('osName'), ln:v('osSurname'), nth:v('osNameTh'), vendor:v('osVendor'),
+             t:v('osTeam').toUpperCase(), p:v('osPos')||'PSA', phone:v('osPhone'), email:v('osEmail'),
+             start:v('osStart'), end:v('osEnd'), active:v('osActive')!=='No', note:v('osNote')};
+  if (!rec.i || !rec.n || !rec.t){ toast('ต้องกรอก รหัส · ชื่อ · ทีม'); return; }
+  attCloseModal();
+  await attCall('saveOutsourceStaff', {staff:[rec]}, '💾 บันทึกพนักงานแล้ว');
+};
+window.attRemoveStaff = async function(empId){
+  if (!confirm('ลบ '+empId+' ออกจากทะเบียน Outsource? (ข้อมูลลงเวลาเดิมยังอยู่)')) return;
+  await attCall('saveOutsourceStaff', {remove:[empId]}, '🗑 ลบแล้ว');
+};
+
+/* ── Import the vendor monthly workbook (e.g. Globex) ──
+   Server parses (read-only) → we register the staff via saveOutsourceStaff
+   and merge shift cells into state.roster so the normal roster sync
+   persists them (same pattern as importRosterDrive). */
+window.attImportVendor = function(){
+  attModal('📥 Import ไฟล์ Vendor (รายงานส่งแรงงานรายเดือน)', `
+    <label style="display:block">Google Sheets URL หรือ File ID *
+      <input id="impFile" class="input" placeholder="https://docs.google.com/spreadsheets/d/…"></label>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">
+      <label>แท็บ (เว้นว่าง = ทุกแท็บ)<input id="impSheet" class="input" placeholder="เช่น jan"></label>
+      <label>ทีมที่ลงทะเบียน<input id="impTeam" class="input" value="OUT"></label>
+    </div>
+    <div style="margin-top:8px;font-size:11px;color:var(--sub)">
+      รองรับรูปแบบ บริษัทส่งแรงงาน: บล็อกละคน (กะการทำงาน / OT1.5 / OT1 / OT3) · กะเป็นช่วงเวลา 08-17 ·
+      ปี พ.ศ. แปลงเป็น ค.ศ. อัตโนมัติ · ไฟล์ .xlsx ต้อง Save as Google Sheets ก่อน</div>`,
+    [{label:'📥 Import', cls:'btn-primary', fn:'attImportVendorGo()'}]);
+};
+window.attImportVendorGo = async function(){
+  function v(id){ var el=document.getElementById(id); return el?el.value.trim():''; }
+  var raw = v('impFile');
+  var m = raw.match(/[-\w]{25,}/);
+  if (!m){ toast('ใส่ URL หรือ File ID ก่อน'); return; }
+  var body = {fileId:m[0], sheet:v('impSheet'), team:(v('impTeam')||'OUT').toUpperCase()};
+  attCloseModal();
+  setApiPill('⏳ importing vendor file…', '#b58900');
+  try {
+    var d = await gsRun('importOutsourceFromDrive', body);
+    if (d && d.error) throw new Error(d.error);
+    // 1) register/refresh the people
+    if (d.staff && d.staff.length){
+      var sv = await gsRun('saveOutsourceStaff', {staff:d.staff});
+      if (sv && sv.error) throw new Error(sv.error);
+      if (sv && sv.outsource) state.att.outsource = sv.outsource;
+    }
+    // 2) merge shift cells into the shared roster (persisted by roster sync)
+    var applied = 0;
+    (d.cells||[]).forEach(function(c){
+      if (state.roster[c.key] !== c.code){ state.roster[c.key] = c.code; applied++; }
+    });
+    if (applied) lsSave();
+    toast('📥 Import สำเร็จ: พนักงาน '+d.staffCount+' คน · กะ '+d.n+' ช่อง (ใหม่ '+applied+') · OT '+d.otCount+' รายการ');
+    setApiPill('🟢 live · can edit', '#2e7d32');
+    attLoad(true);
+  } catch(e){
+    setApiPill('🟠 import failed', '#ef6c00');
+    toast('❌ Import ล้มเหลว: '+(e.message||e));
+  }
+};
+
+/* ── export ── */
+window.attExportCSV = function(){
+  var rows = [['Date','EmpID','Name','Vendor','Team','Source','Shift','SchedIn','SchedOut',
+               'In','Out','WorkHrs','OtHrs','OtApproved','Flags','Status','Note']];
+  (state.att.records||[]).forEach(function(r){
+    rows.push([r.date, r.empId, r.name, r.vendor, r.team, r.source, r.shift, r.schedIn, r.schedOut,
+               r.inAt, r.outAt, r.workHrs, r.otHrs, r.otApproved, r.flags.join(' '), r.status, r.note]);
+  });
+  var csv = rows.map(function(r){
+    return r.map(function(c){ return '"'+String(c==null?'':c).replace(/"/g,'""')+'"'; }).join(',');
+  }).join('\n');
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿'+csv], {type:'text/csv;charset=utf-8'}));
+  a.download = 'attendance_'+state.att.from+'_'+state.att.to+'.csv';
+  a.click();
+  toast('⬇ ดาวน์โหลด CSV แล้ว');
+};
+
+/* ── setters ── */
+window.attSetTab    = function(t){ state.att.tab = t; render(); };
+window.attSetReqTab = function(t){ state.att.reqTab = t; render(); };
+window.attSetScope  = function(s){ state.att.scope = s; render(); };
+window.attSetFilter = function(f){ state.att.reqFilter = f; render(); };
+window.attSetRange  = function(which, v){
+  if (!v) return;
+  state.att[which] = v;
+  if (state.att.to < state.att.from) state.att.to = state.att.from;
+  attLoad(true);
+};
+
+/* ══ VIEW: Check-In / Check-Out ══ */
+function attBanner(){
+  if (state.att.offline) return '<div class="card" style="border-color:#f59e0b;background:#fffbeb;margin-bottom:12px">'+
+    '⚠ <b>โหมดออฟไลน์</b> — หน้านี้ต้องเปิดผ่าน Web App URL ของ Apps Script จึงจะลงเวลา/ขอ OT/ขอลาได้ (เวลาถูกประทับที่ server)</div>';
+  if (state.att.err) return '<div class="card" style="border-color:#dc2626;background:#fef2f2;margin-bottom:12px">'+
+    '🔴 โหลดข้อมูลไม่สำเร็จ: '+esc(state.att.err)+' <button class="btn btn-sm btn-secondary" onclick="attReload()">ลองใหม่</button></div>';
+  if (!state.att.canWrite) return '<div class="card" style="border-color:#3b82f6;background:#eff6ff;margin-bottom:12px">'+
+    '🔵 อ่านอย่างเดียว — '+esc(state.att.me||'ไม่พบบัญชี')+' ไม่มีสิทธิ์เขียน'+
+    (state.att.myEmpId?' (ลงเวลาให้ตัวเองได้: '+esc(state.att.myEmpId)+')':'')+'</div>';
+  return '';
+}
+
+function renderAttend(){
+  attEnsure();
+  var tabs = [['board','📋 วันนี้ · Board'],['kiosk','🕒 ลงเวลา · Kiosk'],
+              ['report','📈 สรุป · Report'],['staff','👷 ทะเบียน Outsource']];
+  var body = state.att.tab === 'kiosk'  ? attKiosk()
+           : state.att.tab === 'report' ? attReport()
+           : state.att.tab === 'staff'  ? attStaffTab()
+           : attBoard();
+  return `
+    <div class="phdr">
+      <div><h2>🕒 เช็คอิน–เช็คเอาท์ · Time Attendance</h2>
+        <div class="sub">${esc(state.date)} · ${state.att.busy?'⏳ กำลังโหลด…':(state.att.records||[]).length+' รายการในช่วง '+esc(state.att.from)+' → '+esc(state.att.to)}</div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <select class="select" onchange="attSetScope(this.value)" style="width:auto">
+          <option value="OUT"${state.att.scope==='OUT'?' selected':''}>👷 Outsource</option>
+          <option value="PSA"${state.att.scope==='PSA'?' selected':''}>🏢 พนักงานประจำ</option>
+          <option value="ALL"${state.att.scope==='ALL'?' selected':''}>ทั้งหมด</option>
+        </select>
+        <select class="select" onchange="state.team=this.value;render()" style="width:auto">
+          <option value="ALL"${state.team==='ALL'?' selected':''}>ทุกทีม</option>
+          ${deptTeams(state.dept).map(function(t){return '<option value="'+t+'"'+(state.team===t?' selected':'')+'>'+t+'</option>';}).join('')}
+        </select>
+        <input type="date" class="input" value="${esc(state.date)}" onchange="setDate(this.value);attLoad(true)" style="width:auto">
+        <button class="btn btn-secondary btn-sm" onclick="attReload()">🔄 รีเฟรช</button>
+      </div>
+    </div>
+    ${attBanner()}
+    <div style="display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap">
+      ${tabs.map(function(t){return '<button class="btn btn-sm '+(state.att.tab===t[0]?'btn-primary':'btn-secondary')+'" onclick="attSetTab(\''+t[0]+'\')">'+t[1]+'</button>';}).join('')}
+    </div>
+    ${body}`;
+}
+
+function attBoard(){
+  var date = state.date, people = attPeople(), recs = attRecMap(date);
+  var st = {in:0, out:0, late:0, pending:0, leave:0, ot:0};
+  people.forEach(function(p){
+    var r = recs[p.i];
+    if (attLeaveOn(p.i, date)) st.leave++;
+    if (!r || !r.inAt) { if (!attLeaveOn(p.i, date)) st.pending++; return; }
+    if (r.outAt) st.out++; else st.in++;
+    if (r.flags.indexOf('LATE') >= 0) st.late++;
+    st.ot += r.otHrs || 0;
+  });
+
+  var rows = people.map(function(p){
+    var r = recs[p.i] || null;
+    var sh = attShiftOf(p, date);
+    var lv = attLeaveOn(p.i, date);
+    var statusCell = lv ? '<span class="badge badge-purple">🌴 ลา '+esc(lv.subType)+'</span>'
+      : !r || !r.inAt ? '<span class="badge">⏳ ยังไม่เข้า</span>'
+      : r.outAt ? '<span class="badge badge-green">✅ ครบ</span>'
+      : '<span class="badge badge-blue">🟦 อยู่ในกะ</span>';
+    var act = '';
+    if (attCanEdit() || state.att.myEmpId === p.i){
+      if (!r || !r.inAt) act += '<button class="btn btn-primary btn-sm" onclick="attPunch(\''+esc(p.i)+'\',\'IN\')">✓ เช็คอิน</button> ';
+      else if (!r.outAt) act += '<button class="btn btn-secondary btn-sm" onclick="attPunch(\''+esc(p.i)+'\',\'OUT\')">🏁 เช็คเอาท์</button> ';
+    }
+    if (attCanEdit()) act += '<button class="btn btn-ghost btn-sm" onclick="attEditRow(\''+esc(p.i)+'\')">✏️</button>';
+    return '<tr data-q="'+esc((p.i+' '+p.n+' '+p.ln+' '+(p.nth||'')+' '+(p.vendor||'')+' '+(p.t||'')).toLowerCase())+'">'+
+      '<td><span class="badge '+(p.src==='OUT'?'badge-amber':'badge-blue')+'" style="font-size:9px">'+(p.src==='OUT'?'OUT':'PSA')+'</span></td>'+
+      '<td><b>'+esc(p.n)+'</b> '+esc(p.ln)+(p.vendor?'<div style="font-size:10px;color:var(--sub)">'+esc(p.vendor)+'</div>':'')+'</td>'+
+      '<td class="mono" style="font-size:10px">'+esc(p.i)+'</td>'+
+      '<td><span class="badge badge-brand">'+esc(p.t||'-')+'</span></td>'+
+      '<td class="mono" style="font-size:11px">'+esc(sh.code||'—')+'<div style="font-size:10px;color:var(--sub)">'+esc(sh.label)+'</div></td>'+
+      '<td>'+statusCell+'</td>'+
+      '<td class="mono">'+(r?attTime(r.inAt):'—')+'</td>'+
+      '<td class="mono">'+(r?attTime(r.outAt):'—')+'</td>'+
+      '<td class="mono">'+(r?attHrs(r.workHrs):'—')+'</td>'+
+      '<td class="mono">'+(r&&r.otHrs?attHrs(r.otHrs)+(r.otApproved?'<div style="font-size:10px;color:var(--sub)">อนุมัติ '+attHrs(r.otApproved)+'</div>':''):'—')+'</td>'+
+      '<td>'+(r?attFlagBadges(r.flags):'')+'</td>'+
+      '<td style="white-space:nowrap">'+act+'</td>'+
+    '</tr>';
+  }).join('');
+
+  return `
+    <div class="kpi" style="margin-bottom:12px">
+      <div class="kpi-card k-blue"><div class="lbl">อยู่ในกะ</div><div class="val">${st.in}</div><div class="sub">เช็คอินแล้ว ยังไม่ออก</div></div>
+      <div class="kpi-card k-green"><div class="lbl">ครบกะ</div><div class="val">${st.out}</div><div class="sub">เช็คเอาท์แล้ว</div></div>
+      <div class="kpi-card k-amber"><div class="lbl">มาสาย</div><div class="val">${st.late}</div><div class="sub">เกินเวลากะ 15 นาที</div></div>
+      <div class="kpi-card"><div class="lbl">ยังไม่เข้า</div><div class="val">${st.pending}</div><div class="sub">ไม่รวมคนลา</div></div>
+      <div class="kpi-card k-red"><div class="lbl">OT วันนี้</div><div class="val">${attHrs(st.ot)}</div><div class="sub">ชั่วโมงจากเวลาจริง</div></div>
+      <div class="kpi-card"><div class="lbl">ลา</div><div class="val">${st.leave}</div><div class="sub">อนุมัติแล้ว</div></div>
+    </div>
+    <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+      <input class="input" placeholder="🔍 ค้นหา ชื่อ / รหัส / vendor…" style="max-width:320px"
+        oninput="var v=this.value.toLowerCase();document.querySelectorAll('#attRows tr').forEach(function(tr){tr.style.display=tr.dataset.q.indexOf(v)>=0?'':'none';})">
+      <button class="btn btn-secondary btn-sm" onclick="attOpenReq('OT')">⚡ ขอ OT</button>
+      <button class="btn btn-secondary btn-sm" onclick="attOpenReq('LEAVE')">🌴 ขอลา</button>
+      <button class="btn btn-secondary btn-sm" onclick="attExportCSV()">⬇ CSV</button>
+    </div>
+    <div class="tbl-wrap" style="max-height:65vh"><table class="tbl">
+      <thead><tr><th>ประเภท</th><th>ชื่อ</th><th>รหัส</th><th>ทีม</th><th>กะ</th><th>สถานะ</th>
+        <th>เข้า</th><th>ออก</th><th>ชม.</th><th>OT</th><th>ธง</th><th>จัดการ</th></tr></thead>
+      <tbody id="attRows">${rows || '<tr><td colspan="12" style="text-align:center;color:var(--sub);padding:20px">ไม่มีพนักงานในกลุ่มที่เลือก — เพิ่มที่แท็บ “ทะเบียน Outsource”</td></tr>'}</tbody>
+    </table></div>`;
+}
+
+function attKiosk(){
+  var date = state.date, recs = attRecMap(date), people = attPeople();
+  var mine = state.att.myEmpId ? attFindPerson(state.att.myEmpId) : null;
+  var myCard = '';
+  if (mine){
+    var mr = recs[mine.i], msh = attShiftOf(mine, date);
+    myCard = `<div class="card" style="margin-bottom:14px;border-color:var(--brand)">
+      <div style="font-size:12px;color:var(--sub);font-weight:700">บัญชีของคุณ · ${esc(state.att.me)}</div>
+      <div style="font-size:20px;font-weight:700;margin:4px 0">${esc(mine.n+' '+mine.ln)} <span class="badge badge-brand">${esc(mine.t||'-')}</span></div>
+      <div class="sub">กะวันนี้: <b>${esc(msh.code||'—')}</b> ${esc(msh.label)} · เข้า ${mr?attTime(mr.inAt):'—'} · ออก ${mr?attTime(mr.outAt):'—'}</div>
+      <div style="display:flex;gap:10px;margin-top:12px">
+        <button class="btn btn-primary" style="font-size:16px;padding:14px 26px" onclick="attPunch('${esc(mine.i)}','IN')" ${mr&&mr.inAt?'disabled':''}>✓ เช็คอิน</button>
+        <button class="btn btn-secondary" style="font-size:16px;padding:14px 26px" onclick="attPunch('${esc(mine.i)}','OUT')" ${!mr||!mr.inAt||mr.outAt?'disabled':''}>🏁 เช็คเอาท์</button>
+      </div></div>`;
+  }
+  var cards = people.map(function(p){
+    var r = recs[p.i], sh = attShiftOf(p, date);
+    var canPunch = attCanEdit() || state.att.myEmpId === p.i;
+    var state1 = !r||!r.inAt ? 'pending' : (!r.outAt ? 'in' : 'done');
+    var color = state1==='done' ? '#059669' : state1==='in' ? '#2563eb' : 'var(--line2)';
+    return '<div class="card" data-q="'+esc((p.i+' '+p.n+' '+p.ln+' '+(p.nth||'')+' '+(p.vendor||'')).toLowerCase())+'" '+
+      'style="padding:12px;border-left:4px solid '+color+'">'+
+      '<div style="font-weight:700">'+esc(p.n+' '+p.ln)+'</div>'+
+      '<div style="font-size:11px;color:var(--sub)">'+esc(p.i)+(p.vendor?' · '+esc(p.vendor):'')+' · '+esc(p.t||'-')+'</div>'+
+      '<div style="font-size:11px;margin:6px 0"><span class="mono">'+esc(sh.code||'—')+'</span> '+esc(sh.label)+'</div>'+
+      '<div style="font-size:12px" class="mono">IN '+(r?attTime(r.inAt):'—')+' · OUT '+(r?attTime(r.outAt):'—')+'</div>'+
+      (canPunch ? '<div style="display:flex;gap:6px;margin-top:8px">'+
+        '<button class="btn btn-primary btn-sm" onclick="attPunch(\''+esc(p.i)+'\',\'IN\')" '+(r&&r.inAt?'disabled':'')+'>✓ IN</button>'+
+        '<button class="btn btn-secondary btn-sm" onclick="attPunch(\''+esc(p.i)+'\',\'OUT\')" '+(!r||!r.inAt||r.outAt?'disabled':'')+'>🏁 OUT</button>'+
+      '</div>' : '')+
+    '</div>';
+  }).join('');
+  return myCard + `
+    <input class="input" placeholder="🔍 พิมพ์ชื่อหรือรหัสพนักงานเพื่อค้นหา…" style="margin-bottom:12px"
+      oninput="var v=this.value.toLowerCase();document.querySelectorAll('#attCards .card').forEach(function(c){c.style.display=c.dataset.q.indexOf(v)>=0?'':'none';})">
+    <div id="attCards" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px">
+      ${cards || '<div class="sub">ไม่มีพนักงานในกลุ่มที่เลือก</div>'}
+    </div>`;
+}
+
+function attReport(){
+  var recs = (state.att.records||[]);
+  var byEmp = {};
+  recs.forEach(function(r){
+    if (state.team !== 'ALL' && r.team !== state.team) return;
+    if (state.att.scope === 'OUT' && r.source !== 'OUT') return;
+    if (state.att.scope === 'PSA' && r.source === 'OUT') return;
+    var e = byEmp[r.empId] || (byEmp[r.empId] = {empId:r.empId, name:r.name, vendor:r.vendor, team:r.team,
+      days:0, work:0, ot:0, otApp:0, late:0, early:0, noOut:0, unapp:0, leave:0});
+    e.days++; e.work += r.workHrs||0; e.ot += r.otHrs||0; e.otApp += r.otApproved||0;
+    if (r.flags.indexOf('LATE')>=0) e.late++;
+    if (r.flags.indexOf('EARLY_OUT')>=0) e.early++;
+    if (r.flags.indexOf('NO_OUT')>=0) e.noOut++;
+    if (r.flags.indexOf('OT_UNAPPROVED')>=0) e.unapp++;
+  });
+  (state.att.requests||[]).forEach(function(q){
+    if (q.type!=='LEAVE' || q.status!=='APPROVED') return;
+    if (q.dateTo < state.att.from || q.dateFrom > state.att.to) return;
+    var e = byEmp[q.empId] || (byEmp[q.empId] = {empId:q.empId, name:q.name, vendor:q.vendor, team:q.team,
+      days:0, work:0, ot:0, otApp:0, late:0, early:0, noOut:0, unapp:0, leave:0});
+    var a = q.dateFrom < state.att.from ? state.att.from : q.dateFrom;
+    var b = q.dateTo   > state.att.to   ? state.att.to   : q.dateTo;
+    e.leave += Math.round((new Date(b+'T00:00:00') - new Date(a+'T00:00:00'))/86400000) + 1;
+  });
+  var list = Object.keys(byEmp).map(function(k){return byEmp[k];})
+    .sort(function(a,b){ return b.ot - a.ot || (a.name < b.name ? -1 : 1); });
+  var tot = list.reduce(function(a,e){ a.work+=e.work; a.ot+=e.ot; a.otApp+=e.otApp; a.late+=e.late; a.leave+=e.leave; return a; },
+                        {work:0, ot:0, otApp:0, late:0, leave:0});
+  var rows = list.map(function(e){
+    return '<tr>'+
+      '<td><b>'+esc(e.name||e.empId)+'</b>'+(e.vendor?'<div style="font-size:10px;color:var(--sub)">'+esc(e.vendor)+'</div>':'')+'</td>'+
+      '<td class="mono" style="font-size:10px">'+esc(e.empId)+'</td>'+
+      '<td><span class="badge badge-brand">'+esc(e.team||'-')+'</span></td>'+
+      '<td class="mono">'+e.days+'</td>'+
+      '<td class="mono">'+attHrs(e.work)+'</td>'+
+      '<td class="mono">'+attHrs(e.ot)+'</td>'+
+      '<td class="mono">'+attHrs(e.otApp)+'</td>'+
+      '<td class="mono">'+(e.unapp?'<span class="badge badge-red">'+e.unapp+'</span>':'—')+'</td>'+
+      '<td class="mono">'+(e.late||'—')+'</td>'+
+      '<td class="mono">'+(e.early||'—')+'</td>'+
+      '<td class="mono">'+(e.noOut?'<span class="badge badge-red">'+e.noOut+'</span>':'—')+'</td>'+
+      '<td class="mono">'+(e.leave||'—')+'</td>'+
+    '</tr>';
+  }).join('');
+  return `
+    <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;align-items:center">
+      <label style="font-size:12px;color:var(--sub);font-weight:700">ช่วงวันที่</label>
+      <input type="date" class="input" style="width:auto" value="${esc(state.att.from)}" onchange="attSetRange('from',this.value)">
+      <span>→</span>
+      <input type="date" class="input" style="width:auto" value="${esc(state.att.to)}" onchange="attSetRange('to',this.value)">
+      <button class="btn btn-secondary btn-sm" onclick="attExportCSV()">⬇ CSV (รายวัน)</button>
+    </div>
+    <div class="kpi" style="margin-bottom:12px">
+      <div class="kpi-card"><div class="lbl">พนักงาน</div><div class="val">${list.length}</div><div class="sub">มีการลงเวลา</div></div>
+      <div class="kpi-card k-blue"><div class="lbl">ชั่วโมงรวม</div><div class="val">${attHrs(tot.work)}</div><div class="sub">จากเวลาจริง</div></div>
+      <div class="kpi-card k-red"><div class="lbl">OT รวม</div><div class="val">${attHrs(tot.ot)}</div><div class="sub">อนุมัติแล้ว ${attHrs(tot.otApp)}</div></div>
+      <div class="kpi-card k-amber"><div class="lbl">มาสาย</div><div class="val">${tot.late}</div><div class="sub">ครั้ง</div></div>
+      <div class="kpi-card"><div class="lbl">วันลา</div><div class="val">${tot.leave}</div><div class="sub">อนุมัติแล้ว</div></div>
+    </div>
+    <div class="tbl-wrap" style="max-height:60vh"><table class="tbl">
+      <thead><tr><th>ชื่อ</th><th>รหัส</th><th>ทีม</th><th>วันทำงาน</th><th>ชม.รวม</th><th>OT</th><th>OT อนุมัติ</th>
+        <th>OT เกิน</th><th>สาย</th><th>ออกก่อน</th><th>ไม่เช็คเอาท์</th><th>วันลา</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="12" style="text-align:center;color:var(--sub);padding:20px">ไม่มีข้อมูลในช่วงนี้</td></tr>'}</tbody>
+    </table></div>`;
+}
+
+function attStaffTab(){
+  var list = (state.att.outsource||[]).slice().sort(function(a,b){
+    if (a.t !== b.t) return a.t < b.t ? -1 : 1;
+    return a.n < b.n ? -1 : 1;
+  });
+  var rows = list.map(function(s){
+    return '<tr data-q="'+esc((s.i+' '+s.n+' '+s.ln+' '+(s.vendor||'')+' '+(s.t||'')).toLowerCase())+'">'+
+      '<td class="mono" style="font-size:10px">'+esc(s.i)+'</td>'+
+      '<td><b>'+esc(s.n)+'</b> '+esc(s.ln)+(s.nth?'<div style="font-size:10px;color:var(--sub)">'+esc(s.nth)+'</div>':'')+'</td>'+
+      '<td>'+esc(s.vendor||'—')+'</td>'+
+      '<td><span class="badge badge-brand">'+esc(s.t||'-')+'</span></td>'+
+      '<td>'+esc(s.p||'—')+'</td>'+
+      '<td style="font-size:11px">'+esc(s.phone||'—')+'<div style="font-size:10px;color:var(--sub)">'+esc(s.email||'')+'</div></td>'+
+      '<td style="font-size:11px">'+esc(s.start||'—')+(s.end?' → '+esc(s.end):'')+'</td>'+
+      '<td>'+(s.active===false?'<span class="badge badge-red">Inactive</span>':'<span class="badge badge-green">Active</span>')+'</td>'+
+      '<td style="white-space:nowrap">'+(attCanEdit()
+        ? '<button class="btn btn-ghost btn-sm" onclick="attStaffModal(\''+esc(s.i)+'\')">✏️</button>'+
+          '<button class="btn btn-ghost btn-sm" onclick="attRemoveStaff(\''+esc(s.i)+'\')">🗑</button>' : '')+'</td>'+
+    '</tr>';
+  }).join('');
+  return `
+    <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+      <input class="input" placeholder="🔍 ค้นหา…" style="max-width:300px"
+        oninput="var v=this.value.toLowerCase();document.querySelectorAll('#osRows tr').forEach(function(tr){tr.style.display=tr.dataset.q.indexOf(v)>=0?'':'none';})">
+      ${attCanEdit()?'<button class="btn btn-primary btn-sm" onclick="attStaffModal()">➕ เพิ่มพนักงาน Outsource</button>'+
+        '<button class="btn btn-secondary btn-sm" onclick="attImportVendor()">📥 Import ไฟล์ Vendor</button>':''}
+    </div>
+    <div class="tbl-wrap" style="max-height:65vh"><table class="tbl">
+      <thead><tr><th>รหัส</th><th>ชื่อ</th><th>Vendor</th><th>ทีม</th><th>ตำแหน่ง</th><th>ติดต่อ</th><th>สัญญา</th><th>สถานะ</th><th></th></tr></thead>
+      <tbody id="osRows">${rows || '<tr><td colspan="9" style="text-align:center;color:var(--sub);padding:20px">ยังไม่มีพนักงาน Outsource — กด “เพิ่มพนักงาน Outsource”</td></tr>'}</tbody>
+    </table></div>`;
+}
+
+/* ══ VIEW: OT & Leave requests ══ */
+function renderRequests(){
+  attEnsure();
+  var all = state.att.requests || [];
+  var pending = all.filter(function(q){ return q.status === 'PENDING'; });
+  var mine = state.att.myEmpId
+    ? all.filter(function(q){ return q.empId === state.att.myEmpId || (q.createdBy||'').toLowerCase() === (state.att.me||'').toLowerCase(); })
+    : all.filter(function(q){ return (q.createdBy||'').toLowerCase() === (state.att.me||'').toLowerCase(); });
+  var tabs = [['approvals','📥 รออนุมัติ ('+pending.length+')'],['all','📚 ทั้งหมด'],['mine','🙋 ของฉัน ('+mine.length+')']];
+  var list = state.att.reqTab === 'approvals' ? pending
+           : state.att.reqTab === 'mine' ? mine
+           : (state.att.reqFilter === 'ALL' ? all : all.filter(function(q){ return q.status === state.att.reqFilter; }));
+
+  var otPending = pending.filter(function(q){return q.type==='OT';}).length;
+  var lvPending = pending.length - otPending;
+  var otHrsPending = pending.filter(function(q){return q.type==='OT';})
+    .reduce(function(a,q){ return a + (q.hours||0) * (q.days||1); }, 0);
+
+  return `
+    <div class="phdr">
+      <div><h2>📝 ขอ OT · ขอลา — OT & Leave</h2>
+        <div class="sub">${state.att.busy?'⏳ กำลังโหลด…':all.length+' คำขอทั้งหมด · รออนุมัติ '+pending.length}</div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-primary btn-sm" onclick="attOpenReq('OT')">⚡ ขอ OT</button>
+        <button class="btn btn-primary btn-sm" onclick="attOpenReq('LEAVE')">🌴 ขอลา</button>
+        <button class="btn btn-secondary btn-sm" onclick="attReload()">🔄 รีเฟรช</button>
+      </div>
+    </div>
+    ${attBanner()}
+    <div class="kpi" style="margin-bottom:12px">
+      <div class="kpi-card k-amber"><div class="lbl">รออนุมัติ</div><div class="val">${pending.length}</div><div class="sub">ทั้งหมด</div></div>
+      <div class="kpi-card k-red"><div class="lbl">OT รออนุมัติ</div><div class="val">${otPending}</div><div class="sub">${attHrs(otHrsPending)} ชม.</div></div>
+      <div class="kpi-card k-blue"><div class="lbl">ลารออนุมัติ</div><div class="val">${lvPending}</div><div class="sub">คำขอ</div></div>
+      <div class="kpi-card k-green"><div class="lbl">อนุมัติแล้ว</div><div class="val">${all.filter(function(q){return q.status==='APPROVED';}).length}</div><div class="sub">ทั้งช่วงข้อมูล</div></div>
+    </div>
+    <div style="display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap;align-items:center">
+      ${tabs.map(function(t){return '<button class="btn btn-sm '+(state.att.reqTab===t[0]?'btn-primary':'btn-secondary')+'" onclick="attSetReqTab(\''+t[0]+'\')">'+t[1]+'</button>';}).join('')}
+      ${state.att.reqTab==='all' ? '<select class="select" style="width:auto;margin-left:auto" onchange="attSetFilter(this.value)">'+
+        ['ALL','PENDING','APPROVED','REJECTED','CANCELLED'].map(function(s){
+          return '<option value="'+s+'"'+(state.att.reqFilter===s?' selected':'')+'>'+s+'</option>';}).join('')+'</select>' : ''}
+    </div>
+    ${attReqTable(list)}`;
+}
+
+function attReqTable(list){
+  var badge = {PENDING:'badge-amber', APPROVED:'badge-green', REJECTED:'badge-red', CANCELLED:''};
+  var rows = list.map(function(q){
+    var act = '';
+    if (attCanEdit() && q.status === 'PENDING'){
+      act += '<button class="btn btn-primary btn-sm" onclick="attDecide(\''+esc(q.reqId)+'\',\'APPROVE\')">✅</button> '+
+             '<button class="btn btn-secondary btn-sm" onclick="attDecide(\''+esc(q.reqId)+'\',\'REJECT\')">❌</button> ';
+    }
+    if (q.status === 'PENDING' || (q.status === 'APPROVED' && attCanEdit())){
+      act += '<button class="btn btn-ghost btn-sm" onclick="attCancelReq(\''+esc(q.reqId)+'\')">🚫</button>';
+    }
+    var span = q.dateFrom + (q.dateTo !== q.dateFrom ? ' → ' + q.dateTo : '');
+    var detail = q.type === 'OT'
+      ? attHrs(q.hours)+' ชม./วัน'+(q.timeFrom?' ('+esc(q.timeFrom)+'–'+esc(q.timeTo||'')+')':'')
+      : esc(q.subType)+' · '+q.days+' วัน';
+    return '<tr>'+
+      '<td class="mono" style="font-size:10px">'+esc(q.reqId)+'</td>'+
+      '<td><span class="badge '+(q.type==='OT'?'badge-red':'badge-blue')+'">'+(q.type==='OT'?'⚡ OT':'🌴 LEAVE')+'</span></td>'+
+      '<td><b>'+esc(q.name||q.empId)+'</b><div style="font-size:10px;color:var(--sub)">'+esc(q.empId)+(q.vendor?' · '+esc(q.vendor):'')+'</div></td>'+
+      '<td><span class="badge badge-brand">'+esc(q.team||'-')+'</span></td>'+
+      '<td class="mono" style="font-size:11px">'+esc(span)+'</td>'+
+      '<td style="font-size:11px">'+detail+'</td>'+
+      '<td style="font-size:11px;max-width:220px">'+esc(q.reason||'—')+'</td>'+
+      '<td><span class="badge '+(badge[q.status]||'')+'">'+esc(q.status)+'</span>'+
+        (q.decidedBy?'<div style="font-size:10px;color:var(--sub)">'+esc(q.decidedBy)+'</div>':'')+
+        (q.decideNote?'<div style="font-size:10px;color:var(--sub)">“'+esc(q.decideNote)+'”</div>':'')+'</td>'+
+      '<td style="font-size:10px;color:var(--sub)">'+esc(q.createdAt)+'<div>'+esc(q.createdBy)+'</div></td>'+
+      '<td style="white-space:nowrap">'+act+'</td>'+
+    '</tr>';
+  }).join('');
+  return '<div class="tbl-wrap" style="max-height:62vh"><table class="tbl">'+
+    '<thead><tr><th>เลขที่</th><th>ประเภท</th><th>พนักงาน</th><th>ทีม</th><th>วันที่</th><th>รายละเอียด</th>'+
+    '<th>เหตุผล</th><th>สถานะ</th><th>ยื่นเมื่อ</th><th></th></tr></thead>'+
+    '<tbody>'+(rows || '<tr><td colspan="10" style="text-align:center;color:var(--sub);padding:20px">ไม่มีคำขอในกลุ่มนี้</td></tr>')+'</tbody>'+
+    '</table></div>';
+}
+
 function init() {
   var loaded = lsLoad();
   // LIVE DATA MODE: clear any old cached sample data

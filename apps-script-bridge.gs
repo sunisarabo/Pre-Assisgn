@@ -298,6 +298,14 @@ function doGet(e) {
       case 'staff':       return _json({staff: pullStaff()});
       case 'flights':     return _json({flights: pullFlights(date)});
       case 'assignments': return _json({assignments: pullAssignments(date)});
+      case 'outsource':   return _json({outsource: pullOutsource()});
+      case 'attendance':  return _json({attendance: pullAttendance(
+                            (e.parameter.from || date), (e.parameter.to || e.parameter.from || date))});
+      case 'requests':    return _json({requests: pullRequests({
+                            type:e.parameter.type, status:e.parameter.status, empId:e.parameter.empId,
+                            from:e.parameter.from, to:e.parameter.to})});
+      case 'attsummary':  return _json(attendanceSummary(
+                            (e.parameter.from || date), (e.parameter.to || date), e.parameter.team));
       case 'bootstrap':   return _json({
         me:          _me(),
         canWrite:    isAuthorized(_me()),
@@ -332,6 +340,13 @@ function doPost(e) {
       case 'deleteAssignment': result = deleteAssignment(body, actor); break;
       case 'clearDay':         result = clearDay(body, actor); break;
       case 'autoAssignDay':    result = autoAssignDay(body, actor); break;
+      case 'punch':            result = punchAttendance(body); break;
+      case 'saveAttendance':   result = saveAttendance(body); break;
+      case 'submitRequest':    result = submitRequest(body); break;
+      case 'decideRequest':    result = decideRequest(body); break;
+      case 'cancelRequest':    result = cancelRequest(body); break;
+      case 'saveOutsource':    result = saveOutsourceStaff(body); break;
+      case 'importOutsource':  result = importOutsourceFromDrive(body); break;
       default: throw new Error('unknown action: '+action);
     }
     _log(actor, action, JSON.stringify(body).slice(0,400));
@@ -1569,6 +1584,1061 @@ function _json(obj) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
+
+// ═══════════════════════════════════════════════════════════════════════
+// TIME & ATTENDANCE — Outsource staff: check-in / check-out · OT · Leave
+// ─────────────────────────────────────────────────────────────────────
+// Three tabs live in the Roster DB spreadsheet (CFG.ROSTER_FILE_ID) so the
+// crowded Pax Manpower file is left alone:
+//
+//   Outsource   registry of vendor staff (they are NOT in the staff master)
+//   Attendance  one row per (Date, EmpID) — the punch record
+//   Requests    one row per OT / Leave request + its approval decision
+//
+// Punch times are stamped BY THE SERVER (Session timezone), never by the
+// browser clock. A staffer may punch only for themself; punching for
+// someone else — and any manual time edit — requires a writer (Users tab).
+// Approving a leave request also writes the leave code into the roster so
+// Monthly Roster / Daily Ops immediately see the person as unavailable.
+// ═══════════════════════════════════════════════════════════════════════
+var ATT = {
+  OUTSOURCE_TAB:  'Outsource',
+  ATTENDANCE_TAB: 'Attendance',
+  REQUEST_TAB:    'Requests',
+
+  LATE_GRACE_MIN:      15,   // in-punch later than schedule+grace → LATE
+  EARLY_OUT_GRACE_MIN: 15,   // out-punch earlier than schedule-grace → EARLY_OUT
+  NO_OUT_AFTER_MIN:    120,  // still open this long after shift end → NO_OUT
+  DEFAULT_SHIFT_HRS:   8,    // used when the day has no roster shift code
+  OT_ROUND_MIN:        30,   // OT is floored to this many minutes
+  MAX_OT_HRS:          12,   // sanity cap on a single OT request
+
+  // Leave codes deliberately reuse SHIFT_DB.specials so an approved leave
+  // is a roster code the rest of the app already understands.
+  LEAVE_TYPES: {AL:'Annual Leave', SL:'Sick Leave', BL:'Personal Leave', Vac:'Vacation'}
+};
+
+var OUTSOURCE_HEADERS  = ['EmpID','Name','Surname','NameTh','Vendor','Team','Position',
+                          'Phone','Email','StartDate','EndDate','Active','Note','UpdatedAt','UpdatedBy'];
+var ATTENDANCE_HEADERS = ['Date','EmpID','Name','Vendor','Team','Source','Shift','SchedIn','SchedOut',
+                          'InAt','InBy','OutAt','OutBy','WorkHrs','OtHrs','OtApproved','Flags','Status',
+                          'Note','UpdatedAt','UpdatedBy'];
+var REQUEST_HEADERS    = ['ReqID','Type','EmpID','Name','Vendor','Team','SubType','DateFrom','DateTo',
+                          'Days','Hours','TimeFrom','TimeTo','Reason','Status','CreatedAt','CreatedBy',
+                          'DecidedAt','DecidedBy','DecideNote','PrevCodes'];
+
+// ── generic sheet helpers (row objects keyed by header) ────────────────
+function _attTab(name, headers) {
+  var ss = SpreadsheetApp.openById(_rosterFileId());
+  var sh = ss.getSheetByName(name);
+  if (!sh) sh = ss.insertSheet(name);
+  if (sh.getLastRow() === 0) {
+    sh.appendRow(headers);
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function _attRows(sh) {
+  var values = sh.getDataRange().getValues();
+  var out = {header: [], rows: []};
+  if (!values.length) return out;
+  out.header = values[0].map(function(h){ return String(h||'').trim(); });
+  for (var r = 1; r < values.length; r++) {
+    var o = {_row: r + 1}, blank = true;
+    for (var c = 0; c < out.header.length; c++) {
+      var h = out.header[c];
+      if (!h) continue;
+      o[h] = values[r][c];
+      if (values[r][c] !== '' && values[r][c] != null) blank = false;
+    }
+    if (!blank) out.rows.push(o);
+  }
+  return out;
+}
+
+function _attWrite(sh, header, rowIdx, obj) {
+  sh.getRange(rowIdx, 1, 1, header.length)
+    .setValues([header.map(function(h){ return obj[h] != null ? obj[h] : ''; })]);
+}
+
+function _attAppend(sh, header, obj) {
+  sh.appendRow(header.map(function(h){ return obj[h] != null ? obj[h] : ''; }));
+  return sh.getLastRow();
+}
+
+// ── timestamps: stored as "yyyy-MM-dd HH:mm" in script timezone ────────
+function _nowStamp() {
+  return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
+}
+
+function _toStamp(v) {
+  if (v == null || v === '') return '';
+  if (v instanceof Date && !isNaN(v)) {
+    return Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
+  }
+  var s = String(v).trim();
+  var m = s.match(/^(\d{4}-\d{1,2}-\d{1,2})[ T](\d{1,2}):(\d{2})/);
+  if (m) {
+    var d = m[1].split('-');
+    return d[0]+'-'+_p(d[1])+'-'+_p(d[2])+' '+_p(m[2])+':'+m[3];
+  }
+  return s;
+}
+
+// Wall-clock minutes — Date.UTC on local components, so the diff between
+// two stamps is exact and timezone/DST plays no part.
+function _stampMin(stamp) {
+  var m = String(stamp || '').match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/);
+  if (!m) return null;
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) / 60000;
+}
+
+function _stampOf(iso, hhmm) { return iso + ' ' + _toHHMM(hhmm); }
+function _stampTime(stamp) { var m = String(stamp||'').match(/ (\d{2}:\d{2})$/); return m ? m[1] : ''; }
+function _stampDate(stamp) { var m = String(stamp||'').match(/^(\d{4}-\d{2}-\d{2})/); return m ? m[1] : ''; }
+
+// Date list from..to inclusive (capped so a typo can't write 10k rows)
+function _dateRange(fromISO, toISO) {
+  var out = [], d = new Date(fromISO + 'T00:00:00'), end = new Date(toISO + 'T00:00:00');
+  if (isNaN(d) || isNaN(end) || end < d) return out;
+  while (d <= end && out.length < 366) {
+    out.push(Utilities.formatDate(d, Session.getScriptTimeZone(), 'yyyy-MM-dd'));
+    d = new Date(d.getTime() + 86400000);
+  }
+  return out;
+}
+
+// ── people: Outsource registry + staff master ─────────────────────────
+function pullOutsource() {
+  var sh = _attTab(ATT.OUTSOURCE_TAB, OUTSOURCE_HEADERS);
+  var data = _attRows(sh);
+  var out = [];
+  data.rows.forEach(function(r){
+    var id = String(r.EmpID || '').replace(/\.0$/,'').trim();
+    if (!id) return;
+    var active = String(r.Active == null ? '' : r.Active).trim().toLowerCase();
+    out.push({
+      i:       id,
+      n:       String(r.Name || '').trim(),
+      ln:      String(r.Surname || '').trim(),
+      nth:     String(r.NameTh || '').trim(),
+      vendor:  String(r.Vendor || '').trim(),
+      t:       String(r.Team || '').trim().toUpperCase(),
+      p:       String(r.Position || 'PSA').trim().toUpperCase(),
+      phone:   String(r.Phone || '').trim(),
+      email:   String(r.Email || '').trim().toLowerCase(),
+      start:   _toISO(r.StartDate),
+      end:     _toISO(r.EndDate),
+      active:  !(active === 'no' || active === 'false' || active === '0' || active === 'inactive'),
+      note:    String(r.Note || '').trim(),
+      src:     'OUT'
+    });
+  });
+  return out;
+}
+
+// One person by id — Outsource registry first, then the staff master, so
+// the same punch/request pipeline serves both populations.
+function _attPerson(empId) {
+  var id = String(empId || '').trim();
+  if (!id) return null;
+  var out = pullOutsource();
+  for (var i = 0; i < out.length; i++) if (out[i].i === id) return out[i];
+  var staff = pullStaff();
+  for (var j = 0; j < staff.length; j++) {
+    if (staff[j].i === id) {
+      return Object.assign({}, staff[j], {vendor:'', email:'', src:'PSA'});
+    }
+  }
+  return null;
+}
+
+// Which employee record belongs to the signed-in Google account?
+// Outsource.Email first, then an optional EmpID column in the Users tab.
+function _attEmpIdForEmail(email) {
+  var e = String(email || '').trim().toLowerCase();
+  if (!e) return '';
+  var out = pullOutsource();
+  for (var i = 0; i < out.length; i++) if (out[i].email && out[i].email === e) return out[i].i;
+  try {
+    var ss = SpreadsheetApp.openById(CFG.MASTER_FILE_ID);
+    var sh = ss.getSheetByName(CFG.USERS_TAB);
+    if (!sh) return '';
+    var values = sh.getDataRange().getValues();
+    if (!values.length) return '';
+    var headers = values[0].map(function(h){ return String(h||'').trim(); });
+    var col = _colMap(headers, {email:['Email'], id:['EmpID','รหัสพนักงาน','Employee ID']});
+    if (col.email < 0 || col.id < 0) return '';
+    for (var r = 1; r < values.length; r++) {
+      if (String(values[r][col.email]||'').trim().toLowerCase() === e) {
+        return String(values[r][col.id]||'').replace(/\.0$/,'').trim();
+      }
+    }
+  } catch (err) { /* Users tab optional */ }
+  return '';
+}
+
+// Self-service punch is open to any signed-in domain user for their OWN
+// record; punching for anybody else is a supervisor action.
+function _attAssertPunchAllowed(empId, actor) {
+  if (!actor) throw new Error('ไม่พบบัญชีผู้ใช้ — เปิดผ่าน Web App URL แล้ว sign-in ก่อน');
+  if (isAuthorized(actor)) return 'writer';
+  if (_attEmpIdForEmail(actor) === String(empId || '').trim()) return 'self';
+  throw new Error('unauthorized: ' + actor + ' ลงเวลาให้พนักงานคนอื่นไม่ได้ (ต้องอยู่ใน Users tab)');
+}
+
+function _attAssertWriter(actor) {
+  if (!isAuthorized(actor)) {
+    throw new Error('unauthorized: ' + actor + ' (not in Users tab or ALLOWED_WRITERS)');
+  }
+}
+
+// ── derived attendance fields ─────────────────────────────────────────
+// Everything the sheet stores that is *computed* goes through here, so a
+// punch, a supervisor edit and an OT approval all recompute identically.
+function _attRecalc(rec, roster, approvedOtHrs) {
+  var code = roster[rec.Team + '-' + rec.Date + '-' + rec.EmpID] || '';
+  var info = _lookupShift(code);
+  var schedHrs = ATT.DEFAULT_SHIFT_HRS;
+  rec.Shift = code;
+  rec.SchedIn = ''; rec.SchedOut = '';
+  if (info && info.kind === 'WORK') {
+    rec.SchedIn  = info.in;
+    rec.SchedOut = info.out;
+    if (info.hrs) schedHrs = info.hrs;
+  }
+
+  var inMin  = _stampMin(rec.InAt);
+  var outMin = _stampMin(rec.OutAt);
+  var flags  = [];
+
+  if (!code)                                    flags.push('NO_SHIFT');
+  else if (info && info.kind === 'OFF')         flags.push('WORK_ON_OFF');
+  else if (info && info.kind === 'LEAVE')       flags.push('WORK_ON_LEAVE');
+
+  var work = 0;
+  if (inMin != null && outMin != null) {
+    var span = outMin - inMin;
+    if (span < 0) span += 1440;                 // defensive: same-day rollover
+    work = Math.round(span / 60 * 100) / 100;
+  }
+  rec.WorkHrs = work || '';
+
+  // OT = worked beyond the rostered shift length, floored to OT_ROUND_MIN
+  var ot = 0;
+  if (work > schedHrs) {
+    var otMin = Math.floor((work - schedHrs) * 60 / ATT.OT_ROUND_MIN) * ATT.OT_ROUND_MIN;
+    ot = Math.round(otMin / 60 * 100) / 100;
+  }
+  rec.OtHrs = ot || '';
+  rec.OtApproved = approvedOtHrs ? Math.round(approvedOtHrs * 100) / 100 : '';
+  if (ot > (approvedOtHrs || 0) + 0.01) flags.push('OT_UNAPPROVED');
+
+  if (rec.SchedIn && inMin != null) {
+    var schedInMin = _stampMin(_stampOf(rec.Date, rec.SchedIn));
+    if (schedInMin != null && inMin > schedInMin + ATT.LATE_GRACE_MIN) flags.push('LATE');
+    if (schedInMin != null && inMin < schedInMin - 240) flags.push('EARLY_IN');
+  }
+  if (rec.SchedOut && outMin != null && info && info.kind === 'WORK') {
+    var schedOutMin = _stampMin(_stampOf(rec.Date, rec.SchedOut));
+    // overnight shift: scheduled out falls on the next calendar day
+    if (schedOutMin != null && _parseHHMM(rec.SchedOut) <= _parseHHMM(rec.SchedIn)) schedOutMin += 1440;
+    if (schedOutMin != null && outMin < schedOutMin - ATT.EARLY_OUT_GRACE_MIN) flags.push('EARLY_OUT');
+  }
+
+  if (inMin != null && outMin == null) {
+    rec.Status = 'OPEN';
+    var nowMin = _stampMin(_nowStamp());
+    var endMin = rec.SchedOut ? _stampMin(_stampOf(rec.Date, rec.SchedOut)) : (inMin + schedHrs * 60);
+    if (endMin != null && rec.SchedOut && _parseHHMM(rec.SchedOut) <= _parseHHMM(rec.SchedIn || '00:00')) endMin += 1440;
+    if (nowMin != null && endMin != null && nowMin > endMin + ATT.NO_OUT_AFTER_MIN) flags.push('NO_OUT');
+  } else if (inMin != null && outMin != null) {
+    rec.Status = 'CLOSED';
+  } else {
+    rec.Status = rec.Status || 'OPEN';
+  }
+
+  rec.Flags = flags.join(',');
+  return rec;
+}
+
+function _attToClient(r) {
+  return {
+    row:        r._row,
+    date:       _toISO(r.Date),
+    empId:      String(r.EmpID || '').replace(/\.0$/,'').trim(),
+    name:       String(r.Name || ''),
+    vendor:     String(r.Vendor || ''),
+    team:       String(r.Team || ''),
+    source:     String(r.Source || ''),
+    shift:      String(r.Shift || ''),
+    schedIn:    _toHHMM(r.SchedIn),
+    schedOut:   _toHHMM(r.SchedOut),
+    inAt:       _toStamp(r.InAt),
+    inBy:       String(r.InBy || ''),
+    outAt:      _toStamp(r.OutAt),
+    outBy:      String(r.OutBy || ''),
+    workHrs:    r.WorkHrs === '' || r.WorkHrs == null ? 0 : Number(r.WorkHrs),
+    otHrs:      r.OtHrs === '' || r.OtHrs == null ? 0 : Number(r.OtHrs),
+    otApproved: r.OtApproved === '' || r.OtApproved == null ? 0 : Number(r.OtApproved),
+    flags:      String(r.Flags || '').split(',').filter(function(f){return f;}),
+    status:     String(r.Status || ''),
+    note:       String(r.Note || ''),
+    updatedAt:  _toStamp(r.UpdatedAt),
+    updatedBy:  String(r.UpdatedBy || '')
+  };
+}
+
+// Approved OT hours per "empId|date" across the whole Requests tab.
+function _approvedOtMap() {
+  var data = _attRows(_attTab(ATT.REQUEST_TAB, REQUEST_HEADERS));
+  var map = {};
+  data.rows.forEach(function(r){
+    if (String(r.Type||'').toUpperCase() !== 'OT') return;
+    if (String(r.Status||'').toUpperCase() !== 'APPROVED') return;
+    var id = String(r.EmpID||'').replace(/\.0$/,'').trim();
+    var hrs = parseFloat(r.Hours) || 0;
+    _dateRange(_toISO(r.DateFrom), _toISO(r.DateTo || r.DateFrom)).forEach(function(d){
+      var k = id + '|' + d;
+      map[k] = (map[k] || 0) + hrs;
+    });
+  });
+  return map;
+}
+
+// ── READ ──────────────────────────────────────────────────────────────
+function pullAttendance(from, to) {
+  var f = _toISO(from) || _todayISO();
+  var t = _toISO(to) || f;
+  if (t < f) { var swap = f; f = t; t = swap; }
+  var data = _attRows(_attTab(ATT.ATTENDANCE_TAB, ATTENDANCE_HEADERS));
+  var out = [];
+  data.rows.forEach(function(r){
+    var d = _toISO(r.Date);
+    if (d && d >= f && d <= t) out.push(_attToClient(r));
+  });
+  out.sort(function(a,b){
+    if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  });
+  return out;
+}
+
+function pullRequests(body) {
+  body = body || {};
+  var type   = String(body.type || '').toUpperCase();
+  var status = String(body.status || '').toUpperCase();
+  var empId  = String(body.empId || '').trim();
+  var from   = _toISO(body.from), to = _toISO(body.to);
+  var data   = _attRows(_attTab(ATT.REQUEST_TAB, REQUEST_HEADERS));
+  var out = [];
+  data.rows.forEach(function(r){
+    var rec = {
+      row:        r._row,
+      reqId:      String(r.ReqID || ''),
+      type:       String(r.Type || '').toUpperCase(),
+      empId:      String(r.EmpID || '').replace(/\.0$/,'').trim(),
+      name:       String(r.Name || ''),
+      vendor:     String(r.Vendor || ''),
+      team:       String(r.Team || ''),
+      subType:    String(r.SubType || ''),
+      dateFrom:   _toISO(r.DateFrom),
+      dateTo:     _toISO(r.DateTo || r.DateFrom),
+      days:       parseInt(r.Days, 10) || 0,
+      hours:      parseFloat(r.Hours) || 0,
+      timeFrom:   _toHHMM(r.TimeFrom),
+      timeTo:     _toHHMM(r.TimeTo),
+      reason:     String(r.Reason || ''),
+      status:     String(r.Status || '').toUpperCase(),
+      createdAt:  _toStamp(r.CreatedAt),
+      createdBy:  String(r.CreatedBy || ''),
+      decidedAt:  _toStamp(r.DecidedAt),
+      decidedBy:  String(r.DecidedBy || ''),
+      decideNote: String(r.DecideNote || '')
+    };
+    if (!rec.reqId) return;
+    if (type && rec.type !== type) return;
+    if (status && rec.status !== status) return;
+    if (empId && rec.empId !== empId) return;
+    if (from && rec.dateTo < from) return;
+    if (to && rec.dateFrom > to) return;
+    out.push(rec);
+  });
+  out.sort(function(a,b){ return a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0; });
+  return out;
+}
+
+// One call for the whole Check-In / OT-Leave section of the UI.
+function attendanceBootstrap(date, from, to) {
+  var d  = _toISO(date) || _todayISO();
+  var f  = _toISO(from) || d;
+  var t  = _toISO(to)   || d;
+  var me = _me();
+  return {
+    me:         me,
+    canWrite:   isAuthorized(me),
+    myEmpId:    _attEmpIdForEmail(me),
+    date:       d,
+    from:       f,
+    to:         t,
+    now:        _nowStamp(),
+    outsource:  pullOutsource(),
+    attendance: pullAttendance(f, t),
+    requests:   pullRequests({}),
+    leaveTypes: ATT.LEAVE_TYPES,
+    cfg:        {lateGrace: ATT.LATE_GRACE_MIN, otRound: ATT.OT_ROUND_MIN, defaultHrs: ATT.DEFAULT_SHIFT_HRS}
+  };
+}
+
+// ── WRITE — punch in / out ────────────────────────────────────────────
+// body: {empId, kind:'IN'|'OUT', date?, at?:'HH:mm', note?}
+//   date/at are supervisor-only overrides; a staffer's own punch always
+//   uses the server clock.
+function punchAttendance(body) {
+  body = body || {};
+  var actor = _me();
+  var empId = String(body.empId || '').trim();
+  var kind  = String(body.kind || '').toUpperCase();
+  if (!empId) throw new Error('punch: ต้องระบุรหัสพนักงาน');
+  if (kind !== 'IN' && kind !== 'OUT') throw new Error('punch: kind ต้องเป็น IN หรือ OUT');
+
+  var mode   = _attAssertPunchAllowed(empId, actor);
+  var person = _attPerson(empId);
+  if (!person) throw new Error('ไม่พบพนักงานรหัส ' + empId + ' (เพิ่มใน Outsource tab ก่อน)');
+  if (person.active === false) throw new Error(empId + ' ถูกปิดสถานะ (inactive) — ลงเวลาไม่ได้');
+
+  var now   = _nowStamp();
+  var date  = _toISO(body.date) || _stampDate(now);
+  var stamp = now;
+  if (body.at) {
+    if (mode !== 'writer') throw new Error('แก้เวลาเองได้เฉพาะผู้มีสิทธิ์ (Users tab)');
+    stamp = _stampOf(date, body.at);
+    if (!_stampMin(stamp)) throw new Error('รูปแบบเวลาไม่ถูกต้อง: ' + body.at);
+  } else if (body.date && body.date !== _stampDate(now) && mode !== 'writer') {
+    throw new Error('ลงเวลาย้อนหลังได้เฉพาะผู้มีสิทธิ์ (Users tab)');
+  }
+
+  var lock = _acquireLock();
+  if (!lock || !lock.tryLock(8000)) throw new Error('busy — another write in progress, retry');
+  try {
+    var sh   = _attTab(ATT.ATTENDANCE_TAB, ATTENDANCE_HEADERS);
+    var data = _attRows(sh);
+    var rec = null;
+    for (var i = 0; i < data.rows.length; i++) {
+      if (_toISO(data.rows[i].Date) === date &&
+          String(data.rows[i].EmpID||'').replace(/\.0$/,'').trim() === empId) { rec = data.rows[i]; break; }
+    }
+    var isNew = !rec;
+    if (isNew) {
+      rec = {Date: date, EmpID: empId, Name: (person.n + ' ' + person.ln).trim(),
+             Vendor: person.vendor || '', Team: person.t || '', Source: person.src || ''};
+    }
+    rec.Date = date; rec.EmpID = empId;
+    rec.InAt  = _toStamp(rec.InAt);
+    rec.OutAt = _toStamp(rec.OutAt);
+
+    var already = false;
+    if (kind === 'IN') {
+      if (rec.InAt) already = true;
+      else { rec.InAt = stamp; rec.InBy = actor; }
+    } else {
+      if (!rec.InAt) throw new Error(empId + ' ยังไม่ได้เช็คอินวันที่ ' + date);
+      if (rec.OutAt) already = true;
+      else {
+        // out before in ⇒ overnight shift, the punch belongs to the next day
+        if (_stampMin(stamp) != null && _stampMin(stamp) < _stampMin(rec.InAt)) {
+          var d2 = new Date(new Date(date + 'T00:00:00').getTime() + 86400000);
+          var nextDay = Utilities.formatDate(d2, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+          stamp = _stampOf(nextDay, _stampTime(stamp));
+        }
+        rec.OutAt = stamp; rec.OutBy = actor;
+      }
+    }
+    if (body.note) rec.Note = String(body.note).slice(0, 300);
+    rec.UpdatedAt = now; rec.UpdatedBy = actor;
+
+    var otMap = _approvedOtMap();
+    _attRecalc(rec, pullRoster(), otMap[empId + '|' + date] || 0);
+
+    if (isNew) _attAppend(sh, data.header.length ? data.header : ATTENDANCE_HEADERS, rec);
+    else _attWrite(sh, data.header, rec._row, rec);
+
+    _log(actor, 'punch' + kind, empId + ' ' + date + ' ' + stamp + (already ? ' (already)' : ''));
+    return {ok: true, already: already, mode: mode, record: _attToClient(rec)};
+  } finally { try { lock.releaseLock(); } catch (e) {} }
+}
+
+// Supervisor correction of one attendance row.
+// body: {date, empId, inAt:'HH:mm'|'', outAt:'HH:mm'|'', note, remove:true?}
+function saveAttendance(body) {
+  body = body || {};
+  var actor = _me();
+  _attAssertWriter(actor);
+  var date  = _toISO(body.date);
+  var empId = String(body.empId || '').trim();
+  if (!date || !empId) throw new Error('saveAttendance: ต้องมี date และ empId');
+
+  var lock = _acquireLock();
+  if (!lock || !lock.tryLock(8000)) throw new Error('busy — another write in progress, retry');
+  try {
+    var sh   = _attTab(ATT.ATTENDANCE_TAB, ATTENDANCE_HEADERS);
+    var data = _attRows(sh);
+    var rec = null;
+    for (var i = 0; i < data.rows.length; i++) {
+      if (_toISO(data.rows[i].Date) === date &&
+          String(data.rows[i].EmpID||'').replace(/\.0$/,'').trim() === empId) { rec = data.rows[i]; break; }
+    }
+    if (body.remove) {
+      if (rec) sh.deleteRow(rec._row);
+      _log(actor, 'deleteAttendance', empId + ' ' + date);
+      return {ok: true, removed: true};
+    }
+    var person = _attPerson(empId);
+    var isNew = !rec;
+    if (isNew) {
+      rec = {Date: date, EmpID: empId,
+             Name: person ? (person.n + ' ' + person.ln).trim() : '',
+             Vendor: person ? (person.vendor || '') : '',
+             Team: person ? (person.t || '') : '',
+             Source: person ? (person.src || '') : ''};
+    }
+    // '' clears the punch, undefined leaves it as-is
+    if (body.inAt  != null) rec.InAt  = body.inAt  ? _stampOf(date, body.inAt) : '';
+    if (body.outAt != null) {
+      rec.OutAt = '';
+      if (body.outAt) {
+        var outStamp = _stampOf(date, body.outAt);
+        var inMin = _stampMin(_toStamp(rec.InAt));
+        if (inMin != null && _stampMin(outStamp) != null && _stampMin(outStamp) < inMin) {
+          var d2 = new Date(date + 'T00:00:00');
+          d2 = new Date(d2.getTime() + 86400000);
+          outStamp = _stampOf(Utilities.formatDate(d2, Session.getScriptTimeZone(), 'yyyy-MM-dd'), body.outAt);
+        }
+        rec.OutAt = outStamp;
+      }
+    }
+    if (body.note != null) rec.Note = String(body.note).slice(0, 300);
+    if (rec.InAt && !rec.InBy) rec.InBy = actor;
+    if (rec.OutAt && !rec.OutBy) rec.OutBy = actor;
+    rec.UpdatedAt = _nowStamp(); rec.UpdatedBy = actor;
+
+    var otMap = _approvedOtMap();
+    _attRecalc(rec, pullRoster(), otMap[empId + '|' + date] || 0);
+
+    if (isNew) _attAppend(sh, data.header.length ? data.header : ATTENDANCE_HEADERS, rec);
+    else _attWrite(sh, data.header, rec._row, rec);
+
+    _log(actor, 'saveAttendance', empId + ' ' + date + ' in=' + rec.InAt + ' out=' + rec.OutAt);
+    return {ok: true, record: _attToClient(rec)};
+  } finally { try { lock.releaseLock(); } catch (e) {} }
+}
+
+// ── WRITE — OT / Leave requests ───────────────────────────────────────
+function _attNextReqId(rows, type, iso) {
+  var prefix = (type === 'OT' ? 'OT-' : 'LV-') + iso.replace(/-/g, '') + '-';
+  var max = 0;
+  rows.forEach(function(r){
+    var id = String(r.ReqID || '');
+    if (id.indexOf(prefix) !== 0) return;
+    var n = parseInt(id.slice(prefix.length), 10);
+    if (n > max) max = n;
+  });
+  return prefix + _p(String(max + 1));
+}
+
+// body: {type:'OT'|'LEAVE', empId, dateFrom, dateTo?, hours?, subType?,
+//        timeFrom?, timeTo?, reason}
+function submitRequest(body) {
+  body = body || {};
+  var actor = _me();
+  var empId = String(body.empId || '').trim();
+  var type  = String(body.type || '').toUpperCase();
+  if (!empId) throw new Error('ต้องระบุรหัสพนักงาน');
+  if (type !== 'OT' && type !== 'LEAVE') throw new Error('type ต้องเป็น OT หรือ LEAVE');
+  _attAssertPunchAllowed(empId, actor);          // self, or a writer acting for staff
+
+  var person = _attPerson(empId);
+  if (!person) throw new Error('ไม่พบพนักงานรหัส ' + empId);
+
+  var from = _toISO(body.dateFrom);
+  var to   = _toISO(body.dateTo) || from;
+  if (!from) throw new Error('วันที่ไม่ถูกต้อง');
+  if (to < from) { var s = from; from = to; to = s; }
+  var days = _dateRange(from, to);
+  if (!days.length) throw new Error('ช่วงวันที่ไม่ถูกต้อง');
+  if (days.length > 62) throw new Error('ขอครั้งละไม่เกิน 62 วัน');
+
+  var reason = String(body.reason || '').trim().slice(0, 500);
+  if (!reason) throw new Error('กรุณาระบุเหตุผล');
+
+  var hours = 0, subType = '';
+  if (type === 'OT') {
+    hours = parseFloat(body.hours) || 0;
+    if (hours <= 0) throw new Error('ระบุจำนวนชั่วโมง OT');
+    if (hours > ATT.MAX_OT_HRS) throw new Error('OT ต่อวันไม่เกิน ' + ATT.MAX_OT_HRS + ' ชม.');
+  } else {
+    subType = String(body.subType || '').trim();
+    if (!ATT.LEAVE_TYPES[subType]) {
+      throw new Error('ประเภทการลาไม่ถูกต้อง (' + Object.keys(ATT.LEAVE_TYPES).join('/') + ')');
+    }
+  }
+
+  var lock = _acquireLock();
+  if (!lock || !lock.tryLock(8000)) throw new Error('busy — another write in progress, retry');
+  try {
+    var sh   = _attTab(ATT.REQUEST_TAB, REQUEST_HEADERS);
+    var data = _attRows(sh);
+    // block a second live request of the same type over the same dates
+    for (var i = 0; i < data.rows.length; i++) {
+      var r = data.rows[i];
+      if (String(r.EmpID||'').replace(/\.0$/,'').trim() !== empId) continue;
+      if (String(r.Type||'').toUpperCase() !== type) continue;
+      var st = String(r.Status||'').toUpperCase();
+      if (st !== 'PENDING' && st !== 'APPROVED') continue;
+      var rf = _toISO(r.DateFrom), rt = _toISO(r.DateTo || r.DateFrom);
+      if (rf && rt && !(to < rf || from > rt)) {
+        throw new Error('มีคำขอ ' + type + ' ที่ ' + st + ' อยู่แล้วในช่วงวันดังกล่าว (' + r.ReqID + ')');
+      }
+    }
+    var now = _nowStamp();
+    var rec = {
+      ReqID:    _attNextReqId(data.rows, type, _stampDate(now)),
+      Type:     type,
+      EmpID:    empId,
+      Name:     (person.n + ' ' + person.ln).trim(),
+      Vendor:   person.vendor || '',
+      Team:     person.t || '',
+      SubType:  subType,
+      DateFrom: from,
+      DateTo:   to,
+      Days:     days.length,
+      Hours:    hours || '',
+      TimeFrom: body.timeFrom ? _toHHMM(body.timeFrom) : '',
+      TimeTo:   body.timeTo   ? _toHHMM(body.timeTo)   : '',
+      Reason:   reason,
+      Status:   'PENDING',
+      CreatedAt: now,
+      CreatedBy: actor
+    };
+    _attAppend(sh, data.header.length ? data.header : REQUEST_HEADERS, rec);
+    _log(actor, 'submitRequest', rec.ReqID + ' ' + empId + ' ' + from + '..' + to);
+    return {ok: true, reqId: rec.ReqID, request: pullRequests({empId: empId})[0] || null};
+  } finally { try { lock.releaseLock(); } catch (e) {} }
+}
+
+// Roster writes done inside an already-held lock (saveRoster takes its own).
+function _rosterApplyNoLock(cells, actor) {
+  if (!cells.length) return {};
+  var sh = _getOrCreateRosterSheet();
+  var values = sh.getDataRange().getValues();
+  var rowByKey = {}, codeByKey = {};
+  for (var r = 1; r < values.length; r++) {
+    var k = String(values[r][0] || '').trim();
+    if (k) { rowByKey[k] = r + 1; codeByKey[k] = String(values[r][1] || '').trim(); }
+  }
+  var now = _nowStamp(), appendRows = [], deleteRows = [], prev = {};
+  cells.forEach(function(c){
+    var key = String(c.key || '').trim();
+    if (!key) return;
+    prev[key] = codeByKey[key] || '';
+    var code = c.code == null ? '' : String(c.code).trim();
+    if (code === '') { if (rowByKey[key]) deleteRows.push(rowByKey[key]); }
+    else if (rowByKey[key]) sh.getRange(rowByKey[key], 1, 1, 4).setValues([[key, code, now, actor]]);
+    else appendRows.push([key, code, now, actor]);
+  });
+  if (appendRows.length) sh.getRange(sh.getLastRow() + 1, 1, appendRows.length, 4).setValues(appendRows);
+  deleteRows.sort(function(a,b){ return b - a; }).forEach(function(rw){ sh.deleteRow(rw); });
+  return prev;
+}
+
+// body: {reqId, decision:'APPROVE'|'REJECT', note?}
+function decideRequest(body) {
+  body = body || {};
+  var actor = _me();
+  _attAssertWriter(actor);
+  var reqId    = String(body.reqId || '').trim();
+  var decision = String(body.decision || '').toUpperCase();
+  if (!reqId) throw new Error('ต้องระบุ reqId');
+  if (decision !== 'APPROVE' && decision !== 'REJECT') throw new Error('decision ต้องเป็น APPROVE หรือ REJECT');
+
+  var lock = _acquireLock();
+  if (!lock || !lock.tryLock(8000)) throw new Error('busy — another write in progress, retry');
+  try {
+    var sh   = _attTab(ATT.REQUEST_TAB, REQUEST_HEADERS);
+    var data = _attRows(sh);
+    var rec = null;
+    for (var i = 0; i < data.rows.length; i++) {
+      if (String(data.rows[i].ReqID || '').trim() === reqId) { rec = data.rows[i]; break; }
+    }
+    if (!rec) throw new Error('ไม่พบคำขอ ' + reqId);
+    var empId = String(rec.EmpID || '').replace(/\.0$/,'').trim();
+    if (_attEmpIdForEmail(actor) === empId) throw new Error('อนุมัติคำขอของตัวเองไม่ได้');
+    var status = String(rec.Status || '').toUpperCase();
+    if (status === 'CANCELLED') throw new Error('คำขอถูกยกเลิกแล้ว');
+
+    var type = String(rec.Type || '').toUpperCase();
+    var from = _toISO(rec.DateFrom), to = _toISO(rec.DateTo || rec.DateFrom);
+    var days = _dateRange(from, to);
+    var prevCodes = rec.PrevCodes ? JSON.parse(String(rec.PrevCodes)) : null;
+
+    if (type === 'LEAVE') {
+      var team = String(rec.Team || '').trim().toUpperCase();
+      if (!team) throw new Error('พนักงานยังไม่มีทีม — กำหนด Team ใน Outsource tab ก่อนอนุมัติลา');
+      if (decision === 'APPROVE' && status !== 'APPROVED') {
+        // stamp the leave code into the roster; remember what it replaced
+        var cells = days.map(function(d){ return {key: team + '-' + d + '-' + empId, code: rec.SubType}; });
+        var prev = _rosterApplyNoLock(cells, actor);
+        rec.PrevCodes = JSON.stringify(prev);
+      } else if (decision === 'REJECT' && status === 'APPROVED' && prevCodes) {
+        // approval being reversed — put the original shift codes back
+        var restore = Object.keys(prevCodes).map(function(k){ return {key: k, code: prevCodes[k]}; });
+        _rosterApplyNoLock(restore, actor);
+        rec.PrevCodes = '';
+      }
+    }
+
+    rec.Status     = decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+    rec.DecidedAt  = _nowStamp();
+    rec.DecidedBy  = actor;
+    rec.DecideNote = String(body.note || '').slice(0, 300);
+    _attWrite(sh, data.header, rec._row, rec);
+
+    // OT approval changes the approved-hours baseline on those days
+    if (type === 'OT') _attRefreshDays(empId, days, actor);
+
+    _log(actor, 'decideRequest', reqId + ' → ' + rec.Status);
+    return {ok: true, reqId: reqId, status: rec.Status};
+  } finally { try { lock.releaseLock(); } catch (e) {} }
+}
+
+// body: {reqId}
+function cancelRequest(body) {
+  body = body || {};
+  var actor = _me();
+  var reqId = String(body.reqId || '').trim();
+  if (!reqId) throw new Error('ต้องระบุ reqId');
+
+  var lock = _acquireLock();
+  if (!lock || !lock.tryLock(8000)) throw new Error('busy — another write in progress, retry');
+  try {
+    var sh   = _attTab(ATT.REQUEST_TAB, REQUEST_HEADERS);
+    var data = _attRows(sh);
+    var rec = null;
+    for (var i = 0; i < data.rows.length; i++) {
+      if (String(data.rows[i].ReqID || '').trim() === reqId) { rec = data.rows[i]; break; }
+    }
+    if (!rec) throw new Error('ไม่พบคำขอ ' + reqId);
+    var empId = String(rec.EmpID || '').replace(/\.0$/,'').trim();
+    var owner = String(rec.CreatedBy || '').toLowerCase() === String(actor).toLowerCase()
+             || _attEmpIdForEmail(actor) === empId;
+    if (!owner && !isAuthorized(actor)) throw new Error('ยกเลิกได้เฉพาะผู้ยื่นคำขอหรือผู้มีสิทธิ์');
+    var status = String(rec.Status || '').toUpperCase();
+    if (status === 'CANCELLED') return {ok: true, reqId: reqId, status: status};
+    if (status === 'APPROVED' && !isAuthorized(actor)) {
+      throw new Error('คำขอที่อนุมัติแล้ว ยกเลิกได้เฉพาะผู้มีสิทธิ์');
+    }
+    if (status === 'APPROVED' && String(rec.Type||'').toUpperCase() === 'LEAVE' && rec.PrevCodes) {
+      var prevCodes = JSON.parse(String(rec.PrevCodes));
+      _rosterApplyNoLock(Object.keys(prevCodes).map(function(k){
+        return {key: k, code: prevCodes[k]};
+      }), actor);
+      rec.PrevCodes = '';
+    }
+    rec.Status     = 'CANCELLED';
+    rec.DecidedAt  = _nowStamp();
+    rec.DecidedBy  = actor;
+    rec.DecideNote = 'cancelled';
+    _attWrite(sh, data.header, rec._row, rec);
+    if (String(rec.Type||'').toUpperCase() === 'OT') {
+      _attRefreshDays(empId, _dateRange(_toISO(rec.DateFrom), _toISO(rec.DateTo || rec.DateFrom)), actor);
+    }
+    _log(actor, 'cancelRequest', reqId);
+    return {ok: true, reqId: reqId, status: 'CANCELLED'};
+  } finally { try { lock.releaseLock(); } catch (e) {} }
+}
+
+// Recompute existing attendance rows for one person on given dates
+// (called when approved-OT hours change). Caller holds the lock.
+function _attRefreshDays(empId, days, actor) {
+  if (!days || !days.length) return;
+  var sh   = _attTab(ATT.ATTENDANCE_TAB, ATTENDANCE_HEADERS);
+  var data = _attRows(sh);
+  if (!data.rows.length) return;
+  var roster = pullRoster(), otMap = _approvedOtMap(), want = {};
+  days.forEach(function(d){ want[d] = 1; });
+  data.rows.forEach(function(rec){
+    var d = _toISO(rec.Date);
+    if (!want[d]) return;
+    if (String(rec.EmpID||'').replace(/\.0$/,'').trim() !== empId) return;
+    rec.InAt = _toStamp(rec.InAt); rec.OutAt = _toStamp(rec.OutAt);
+    rec.UpdatedAt = _nowStamp(); rec.UpdatedBy = actor;
+    _attRecalc(rec, roster, otMap[empId + '|' + d] || 0);
+    _attWrite(sh, data.header, rec._row, rec);
+  });
+}
+
+// ── WRITE — Outsource registry ────────────────────────────────────────
+// body: {staff:[{i,n,ln,nth,vendor,t,p,phone,email,start,end,active,note}],
+//        remove:['empId', …]}
+function saveOutsourceStaff(body) {
+  body = body || {};
+  var actor = _me();
+  _attAssertWriter(actor);
+  var list   = body.staff || [];
+  var remove = body.remove || [];
+  if (!list.length && !remove.length) return {ok: true, n: 0};
+
+  var lock = _acquireLock();
+  if (!lock || !lock.tryLock(8000)) throw new Error('busy — another write in progress, retry');
+  try {
+    var sh   = _attTab(ATT.OUTSOURCE_TAB, OUTSOURCE_HEADERS);
+    var data = _attRows(sh);
+    var header = data.header.length ? data.header : OUTSOURCE_HEADERS;
+    var rowById = {};
+    data.rows.forEach(function(r){
+      var id = String(r.EmpID || '').replace(/\.0$/,'').trim();
+      if (id) rowById[id] = r;
+    });
+    var now = _nowStamp(), n = 0;
+
+    list.forEach(function(s){
+      var id = String(s.i || s.empId || '').trim();
+      if (!id) return;
+      if (!String(s.n || '').trim()) throw new Error('รหัส ' + id + ': ต้องระบุชื่อ');
+      if (!String(s.t || '').trim()) throw new Error('รหัส ' + id + ': ต้องระบุทีม (ใช้เขียน roster/ลา)');
+      var rec = rowById[id] || {EmpID: id};
+      rec.EmpID     = id;
+      rec.Name      = String(s.n || '').trim();
+      rec.Surname   = String(s.ln || '').trim();
+      rec.NameTh    = String(s.nth || '').trim();
+      rec.Vendor    = String(s.vendor || '').trim();
+      rec.Team      = String(s.t || '').trim().toUpperCase();
+      rec.Position  = String(s.p || 'PSA').trim().toUpperCase();
+      rec.Phone     = String(s.phone || '').trim();
+      rec.Email     = String(s.email || '').trim().toLowerCase();
+      rec.StartDate = _toISO(s.start);
+      rec.EndDate   = _toISO(s.end);
+      rec.Active    = (s.active === false || s.active === 'no') ? 'No' : 'Yes';
+      rec.Note      = String(s.note || '').trim().slice(0, 300);
+      rec.UpdatedAt = now;
+      rec.UpdatedBy = actor;
+      if (rowById[id]) _attWrite(sh, header, rec._row, rec);
+      else _attAppend(sh, header, rec);
+      n++;
+    });
+
+    // delete bottom-up so row indices stay valid
+    var rows = [];
+    remove.forEach(function(id){
+      var r = rowById[String(id).trim()];
+      if (r) rows.push(r._row);
+    });
+    rows.sort(function(a,b){ return b - a; }).forEach(function(rw){ sh.deleteRow(rw); n++; });
+
+    _log(actor, 'saveOutsourceStaff', n + ' rows (' + remove.length + ' removed)');
+    return {ok: true, n: n, outsource: pullOutsource()};
+  } finally { try { lock.releaseLock(); } catch (e) {} }
+}
+
+
+// ── Import the vendor (outsource) monthly labor workbook ──────────────
+// e.g. "Jan - May 2026Globex.xlsx": one tab per month; each employee is a
+// block of rows — 'กะการทำงาน' (shift, as time ranges "08-17"/OFF/X) then
+// แรงงานปฏิบัติงาน / ขาดส่งแรง / สาย / OT1.5 / OT1 / OT3 / หมายเหตุ.
+// READ-ONLY like importRosterFromDrive: returns {staff, cells, ot} for the
+// client to merge — registry via saveOutsourceStaff, shifts via roster sync.
+//   body: {fileId, sheet?, team?, vendor?, year?}
+function importOutsourceFromDrive(body) {
+  body = body || {};
+  var srcId = body.fileId || '';
+  if (!srcId) throw new Error('importOutsourceFromDrive: ต้องระบุ fileId');
+  var team = String(body.team || 'OUT').trim().toUpperCase();
+
+  var ss;
+  try { ss = SpreadsheetApp.openById(srcId); }
+  catch (e) {
+    // xlsx in Drive can't be opened by SpreadsheetApp — convert if the
+    // advanced Drive service is on, else tell the admin what to do.
+    if (typeof Drive !== 'undefined' && Drive.Files && Drive.Files.copy) {
+      var copy = Drive.Files.copy(
+        {title: '[import] outsource ' + _todayISO(), mimeType: 'application/vnd.google-apps.spreadsheet'},
+        srcId);
+      ss = SpreadsheetApp.openById(copy.id);
+    } else {
+      throw new Error('เปิดไฟล์ไม่ได้ (' + (e.message || e) + ') — ถ้าเป็น .xlsx ให้เปิดใน Google Sheets แล้ว File → Save as Google Sheets ก่อน แล้วใช้ id ของไฟล์ใหม่');
+    }
+  }
+
+  var wantSheet = String(body.sheet || '').trim().toLowerCase();
+  var sheets = ss.getSheets().filter(function(sh){
+    return !wantSheet || sh.getName().trim().toLowerCase() === wantSheet;
+  });
+  if (!sheets.length) throw new Error('ไม่พบแท็บ "' + body.sheet + '" — มี: ' +
+    ss.getSheets().map(function(s){return s.getName();}).join(', '));
+
+  var SHIFT_LABEL = 'กะการทำงาน';
+  var OT_KIND = [[/^OT\s*1\.5/i,'ot15'], [/^OT\s*1(?![.\d])/i,'ot1'],
+                 [/^OT\s*3/i,'ot3'], [/^OT\s*4/i,'ot4'],
+                 [/^OT\s*(OFF|DAYOFF)/i,'ot1']];
+
+  var vendor = String(body.vendor || '').trim();
+  var staffById = {}, cells = [], seenKey = {}, otRows = [], perSheet = [];
+
+  sheets.forEach(function(sh){
+    var values;
+    try { values = sh.getDataRange().getValues(); }
+    catch (e) { perSheet.push({sheet: sh.getName(), error: String(e.message || e)}); return; }
+    if (!values.length) return;
+
+    // year: a cell whose year is Buddhist (>=2400 → -543) or Gregorian
+    // (>=2020); Excel's 1900-epoch date headers are ignored for year.
+    var year = parseInt(body.year, 10) || 0;
+    for (var r = 0; !year && r < Math.min(4, values.length); r++) {
+      for (var c = 0; c < values[r].length; c++) {
+        var v = values[r][c];
+        if (v instanceof Date && !isNaN(v)) {
+          var y = v.getFullYear();
+          if (y >= 2400) { year = y - 543; break; }
+          if (y >= 2020) { year = y; break; }
+        }
+        if (!vendor && typeof v === 'string' && /บริษัท/.test(v)) vendor = v.trim();
+      }
+    }
+    if (!year) year = new Date().getFullYear();
+
+    // date-header row: the one with the most date-like cells (Date objects
+    // or "1-Jan" text); each such column maps to an ISO date.
+    var dateCols = null, bestCount = 0;
+    var MO = {JAN:1,FEB:2,MAR:3,APR:4,MAY:5,JUN:6,JUL:7,AUG:8,SEP:9,OCT:10,NOV:11,DEC:12};
+    for (var hr = 0; hr < Math.min(8, values.length); hr++) {
+      var cols = {}, count = 0;
+      for (var hc = 0; hc < values[hr].length; hc++) {
+        var hv = values[hr][hc], mo = 0, dd = 0;
+        if (hv instanceof Date && !isNaN(hv)) { mo = hv.getMonth() + 1; dd = hv.getDate(); }
+        else if (typeof hv === 'string') {
+          var hm = hv.trim().toUpperCase().match(/^(\d{1,2})[-\/ ]([A-Z]{3})/);
+          if (hm && MO[hm[2]]) { dd = +hm[1]; mo = MO[hm[2]]; }
+        }
+        if (mo && dd) { cols[hc] = year + '-' + _p(mo) + '-' + _p(dd); count++; }
+      }
+      if (count >= 5 && count > bestCount) { bestCount = count; dateCols = cols; }
+    }
+    if (!dateCols) { perSheet.push({sheet: sh.getName(), error: 'no date header row'}); return; }
+
+    var nStaff = 0, nCells = 0;
+    for (var row = 0; row < values.length; row++) {
+      var labelCol = -1;
+      for (var lc = 0; lc < Math.min(8, values[row].length); lc++) {
+        if (String(values[row][lc] || '').trim() === SHIFT_LABEL) { labelCol = lc; break; }
+      }
+      if (labelCol < 0) continue;
+
+      // identity cells sit left of the label on the same row
+      var empId = '', emp2 = '', name = '';
+      for (var ic = 0; ic < labelCol; ic++) {
+        var iv = values[row][ic];
+        var s = String(iv == null ? '' : iv).replace(/\.0$/, '').trim();
+        if (/^\d{6}$/.test(s) && !empId) empId = s;
+        else if (/^\d{7}$/.test(s)) emp2 = s;
+        else if (s && !/^\d+$/.test(s) && s.length > name.length) name = s;
+      }
+      if (!empId) continue;
+
+      if (!staffById[empId]) {
+        // "นางสาวขวัญนภา นิจคำ" → title stays in the Thai name; EN split n/a
+        staffById[empId] = {i: empId, n: name || empId, ln: '', nth: name,
+                            vendor: vendor, t: team, p: 'PSA', note: emp2 ? 'EMP2#: ' + emp2 : ''};
+        nStaff++;
+      }
+
+      // shift row → roster cells
+      Object.keys(dateCols).forEach(function(dc){
+        var code = String(values[row][dc] == null ? '' : values[row][dc]).trim();
+        if (!code) return;
+        var key = team + '-' + dateCols[dc] + '-' + empId;
+        if (seenKey[key]) return; seenKey[key] = 1;
+        cells.push({key: key, code: code});
+        nCells++;
+      });
+
+      // OT / late rows in the rest of the block (until the next block)
+      for (var br = row + 1; br < Math.min(row + 9, values.length); br++) {
+        var lab = String(values[br][labelCol] || '').trim();
+        if (lab === SHIFT_LABEL) break;
+        var kind = '';
+        for (var k = 0; k < OT_KIND.length; k++) if (OT_KIND[k][0].test(lab)) { kind = OT_KIND[k][1]; break; }
+        if (!kind && /สาย/.test(lab)) kind = 'late';
+        if (!kind) continue;
+        Object.keys(dateCols).forEach(function(dc){
+          var n = parseFloat(values[br][dc]);
+          if (!n || isNaN(n)) return;
+          otRows.push({empId: empId, date: dateCols[dc], kind: kind, hrs: n});
+        });
+      }
+    }
+    perSheet.push({sheet: sh.getName(), year: year, staff: nStaff, cells: nCells});
+  });
+
+  var staff = Object.keys(staffById).map(function(k){ return staffById[k]; });
+  return {ok: true, fileId: srcId, team: team, vendor: vendor,
+          staff: staff, cells: cells, ot: otRows,
+          staffCount: staff.length, n: cells.length, otCount: otRows.length,
+          sheets: perSheet};
+}
+
+// ── Range summary (report tab / payroll hand-off) ─────────────────────
+function attendanceSummary(from, to, team) {
+  var f = _toISO(from) || _todayISO();
+  var t = _toISO(to) || f;
+  var recs = pullAttendance(f, t);
+  var reqs = pullRequests({from: f, to: t});
+  var byEmp = {};
+
+  function slot(id, r) {
+    if (!byEmp[id]) {
+      byEmp[id] = {empId: id, name: r.name || '', vendor: r.vendor || '', team: r.team || '',
+                   days: 0, workHrs: 0, otHrs: 0, otApproved: 0, late: 0, earlyOut: 0,
+                   noOut: 0, otUnapproved: 0, leaveDays: 0};
+    }
+    return byEmp[id];
+  }
+
+  recs.forEach(function(r){
+    if (team && team !== 'ALL' && r.team !== team) return;
+    var e = slot(r.empId, r);
+    if (!e.name && r.name) e.name = r.name;
+    e.days++;
+    e.workHrs    += r.workHrs || 0;
+    e.otHrs      += r.otHrs || 0;
+    e.otApproved += r.otApproved || 0;
+    if (r.flags.indexOf('LATE') >= 0)           e.late++;
+    if (r.flags.indexOf('EARLY_OUT') >= 0)      e.earlyOut++;
+    if (r.flags.indexOf('NO_OUT') >= 0)         e.noOut++;
+    if (r.flags.indexOf('OT_UNAPPROVED') >= 0)  e.otUnapproved++;
+  });
+
+  reqs.forEach(function(q){
+    if (q.type !== 'LEAVE' || q.status !== 'APPROVED') return;
+    if (team && team !== 'ALL' && q.team !== team) return;
+    var e = slot(q.empId, q);
+    if (!e.name && q.name) e.name = q.name;
+    e.leaveDays += _dateRange(
+      q.dateFrom < f ? f : q.dateFrom,
+      q.dateTo   > t ? t : q.dateTo).length;
+  });
+
+  var out = Object.keys(byEmp).map(function(k){
+    var e = byEmp[k];
+    e.workHrs    = Math.round(e.workHrs * 100) / 100;
+    e.otHrs      = Math.round(e.otHrs * 100) / 100;
+    e.otApproved = Math.round(e.otApproved * 100) / 100;
+    return e;
+  });
+  out.sort(function(a,b){ return b.otHrs - a.otHrs || (a.name < b.name ? -1 : 1); });
+  return {from: f, to: t, team: team || 'ALL', rows: out};
+}
+
 // ───────────────────────────────────────────────────────────────────────
 // Manual test helpers — run from Apps Script editor for quick checks
 // ───────────────────────────────────────────────────────────────────────
@@ -1576,6 +2646,14 @@ function TEST_pullStaff()       { Logger.log(JSON.stringify(pullStaff().slice(0,
 function TEST_pullFlights()     { Logger.log(JSON.stringify(pullFlights(_todayISO()).slice(0,5), null, 2)); }
 function TEST_pullAssignments() { Logger.log(JSON.stringify(pullAssignments(_todayISO()), null, 2)); }
 function TEST_me()              { Logger.log(_me() + ' authorized=' + isAuthorized(_me())); }
+function TEST_outsource()       { Logger.log(JSON.stringify(pullOutsource().slice(0,5), null, 2)); }
+function TEST_attendance()      { Logger.log(JSON.stringify(pullAttendance(_todayISO()), null, 2)); }
+function TEST_requests()        { Logger.log(JSON.stringify(pullRequests({status:'PENDING'}), null, 2)); }
+function TEST_attBootstrap()    { var d = attendanceBootstrap(_todayISO());
+  Logger.log('me=' + d.me + ' canWrite=' + d.canWrite + ' myEmpId=' + d.myEmpId
+           + ' outsource=' + d.outsource.length + ' att=' + d.attendance.length
+           + ' req=' + d.requests.length); }
+function TEST_attSummary()      { Logger.log(JSON.stringify(attendanceSummary(_todayISO(), _todayISO()), null, 2)); }
 function TEST_writeOne() {
   var r = upsertAssignment({
     date:'2026-05-13', team:'EK', flight:'EK374', role:'SUP', slot:0,
